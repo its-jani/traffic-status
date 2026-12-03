@@ -8,11 +8,10 @@ Sitting **always-on-top** on your desktop, `traffic-status` provides immediate p
 
 ```
        ╭─────────╮
-       │    ⚙    │  <-- Top hardware screw
-       │   (🔴)  │  <-- Red: Needs Input / Confirmation / Error
+       │  −   ×  │  <-- Hover-only controls (Compact toggle & Close)
+       │   (🔴)  │  <-- Red: Needs Input / Confirmation / Error (1.6s pulse)
        │   (🟡)  │  <-- Yellow: Thinking / Generating / Tool Execution
        │   (🟢)  │  <-- Green: Ready / Prompt Idle / Completed
-       │    ⚙    │  <-- Bottom hardware screw
        ╰─────────╯
 ```
 
@@ -138,7 +137,7 @@ GET /ping
 ```
 Response:
 ```json
-{"status":"ok","app":"traffic-status","version":"0.3.0"}
+{"status":"ok","app":"traffic-status","version":"0.4.1"}
 ```
 
 ### 2. Update Status Light

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-03
+
+### Added
+- **Frosted Industrial Hardware UI**: Redesigned the `104×280` (`136×280` multi-session) widget with a sculpted soft-matte slate-charcoal capsule (`#252A32` / `#1E232A`), rounded 3D cylindrical visor cowls casting curved upper-third lens shadows, and smooth frosted silicone diffuser lenses (muted rose-slate `#9E5A63`, sand-amber `#A68E74`, sage-slate `#3A4F48` unlit; radial subsurface `#F87171` / `#FBBF24` / `#4ADE80` lit) — removing the LED dot grid, corner screws, double rings, and white hotspots while preserving the 250ms transition and 1.6s red pulse.
+- **Hover-Only Industrial Controls & Compact Pill Mode**: Window controls (`−` / `+` and `×`) are hidden at rest (`alpha = 0.0`) and fade in smoothly (`150ms`) on capsule hover with drag-conflict exclusion and Ghost Mode control-strip suspension. Clicking `×` terminates the daemon immediately; clicking `−` collapses to a `104×116` single-aperture status pill (`compact` persisted in `config.json`).
+
+### Fixed
+- **Strict `/traffic on` Opt-In**: Disabled implicit daemon auto-launch across all agent hooks and CLI state commands (`POST /state` fails silently in `<10ms` when unreachable).
+- **Process-Bound Session Lifecycle**: Sessions carry `parent_pid` (Win32 process-tree detection & Node PID); a 2-second Win32 `OpenProcess` / `GetExitCodeProcess` monitor prunes terminated parent sessions and exits the daemon immediately when empty.
+
 ## [0.4.0] - 2026-11-25
 
 ### Added
