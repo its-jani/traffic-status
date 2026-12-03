@@ -9,14 +9,33 @@
    subject of the page. The chrome accent is the ready lamp, used alone.
    ========================================================================== */
 
-:root {
-  /* six colour roles, one accent. Cold graphite ground, bone ink. */
-  --sc-canvas:      #0A0C10;
-  --sc-surface:     #12151A;
-  --sc-ink:         #F2F1EC;
-  --sc-ink-soft:    #9BA1A8;
-  --sc-accent:      #35D07A;
-  --sc-accent-ink:  #06120B;
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Semantic ground and ink. Dark is the canonical default. */
+  --sc-canvas:       #0A0C10;
+  --bg-primary:      var(--sc-canvas);
+  --bg-elevated:     #12151A;
+  --text-primary:    #F2F1EC;
+  --text-secondary:  #9BA1A8;
+  --border-subtle:   color-mix(in oklab, var(--text-primary) 12%, transparent);
+  --border-strong:   color-mix(in oklab, var(--text-primary) 22%, transparent);
+  --accent:          #35D07A;
+  --accent-ink:      #06120B;
+  --state-ready:     #2FCC6E;
+  --state-working:   #F2A33C;
+  --state-attn:      #E5484D;
+
+  /* The scrollcraft roles resolve through the semantic set, so the whole page
+     inherits a theme without every rule naming a raw colour. */
+  --sc-surface:      var(--bg-elevated);
+  --sc-ink:          var(--text-primary);
+  --sc-ink-soft:     var(--text-secondary);
+  --sc-hairline:     var(--border-subtle);
+  --sc-hairline-strong: var(--border-strong);
+  --sc-accent:       var(--accent);
+  --sc-accent-ink:   var(--accent-ink);
 
   /* Two families: one grotesk for voice and prose, one mono for code, labels
      and the page's own measurements. Nothing else. */
@@ -25,18 +44,79 @@
   --sc-font-mono:    "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
   /* the hardware. --housing is the capsule the lamps are read against, so it
-     is the colour the contrast plate measures them on. */
+     is the colour the contrast plate measures them on. It never inverts. */
   --lamp-ready:   #2FCC6E;
   --lamp-working: #F2A33C;
   --lamp-attn:    #E5484D;
   --housing:      #191D23;
 
-  /* The paper stop. The close inverts the whole page; the accent needs a
-     second lightness to clear contrast on paper, same hue family. */
-  --paper:            #EFEDE6;
-  --paper-ink:        #12130F;
-  --paper-ink-soft:   #4B4E52;
-  --paper-accent:     #1B7A45;
+  /* Only the ambient shadow is themeable; the housing stays dark matte. */
+  --lamp-shadow-contact: 0 1px 1px color-mix(in oklab, #000 55%, transparent);
+  --lamp-shadow-near: 0 14px 30px -10px color-mix(in oklab, #000 80%, transparent);
+  --lamp-shadow-far: 0 44px 80px -40px color-mix(in oklab, #000 90%, transparent);
+
+  /* The closing stop. It flips opposite to the page: paper in dark mode,
+     deep graphite in light mode. */
+  --closing-bg:          #EFEDE6;
+  --closing-text:        #12130F;
+  --closing-muted:       #4B4E52;
+  --closing-border:      color-mix(in oklab, var(--closing-text) 16%, transparent);
+  --closing-border-strong: color-mix(in oklab, var(--closing-text) 28%, transparent);
+  --closing-accent:      #1B7A45;
+  --closing-accent-ink:  #F2F1EC;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-primary:      #F4F3EE;
+  --bg-elevated:     #FFFFFF;
+  --text-primary:    #12130F;
+  --text-secondary:  #4B4E52;
+  --border-subtle:   color-mix(in oklab, var(--text-primary) 14%, transparent);
+  --border-strong:   color-mix(in oklab, var(--text-primary) 26%, transparent);
+  --accent:          #1B7A45;
+  --accent-ink:      #F2F1EC;
+  /* Readable versions of the three state words on a light ground; the LED
+     lenses themselves stay at their hardware colours. */
+  --state-ready:     #1B7A45;
+  --state-working:   #8A5A00;
+  --state-attn:      #B02A2F;
+
+  --sc-canvas:       var(--bg-primary);
+  --sc-surface:      var(--bg-elevated);
+  --sc-ink:          var(--text-primary);
+  --sc-ink-soft:     var(--text-secondary);
+  --sc-hairline:     var(--border-subtle);
+  --sc-hairline-strong: var(--border-strong);
+  --sc-accent:       var(--accent);
+  --sc-accent-ink:   var(--accent-ink);
+
+  --closing-bg:          #111419;
+  --closing-text:        #F2F1EC;
+  --closing-muted:       #9BA1A8;
+  --closing-border:      color-mix(in oklab, var(--closing-text) 14%, transparent);
+  --closing-border-strong: color-mix(in oklab, var(--closing-text) 26%, transparent);
+  --closing-accent:      #35D07A;
+  --closing-accent-ink:  #06120B;
+}
+
+/* The ground is the semantic token, not the scroll drift value, so light mode
+   can ignore the dark data-sc-drift colours the engine publishes. */
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+/* Theme changes crossfade instead of flashing. Kept at :where() zero
+   specificity so the engine's reveal/lamp transitions still win. */
+:where(body, .act, .sc-body, .mark, .h2, .link, .hero__sub, .hero__meta,
+  .hero__foot, .turn__thesis, .states__para, .states__end, .states__w,
+  .agent, .agent__n,
+  .agent__f, .agent__t, .refuse li, .refuse__band, .approve__h, .approve__names,
+  .way, .way__h, .way__n, .code, .spec__row, .spec dt, .spec dd, .limits__h,
+  .close__h, .close__p, .close__foot, .inline, .plate__row, .anno__k) {
+  transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
 }
 
 /* --------------------------------------------------------------- primitives */
@@ -108,9 +188,24 @@
     inset 1px 0 1px color-mix(in oklab, #fff 7%, transparent),
     inset -1px 0 1px color-mix(in oklab, #000 55%, transparent),
     inset 0 -2px 4px color-mix(in oklab, #000 60%, transparent),
-    0 1px 1px color-mix(in oklab, #000 55%, transparent),
-    0 14px 30px -10px color-mix(in oklab, #000 80%, transparent),
-    0 44px 80px -40px color-mix(in oklab, #000 90%, transparent);
+    var(--lamp-shadow-contact),
+    var(--lamp-shadow-near),
+    var(--lamp-shadow-far);
+}
+
+/* On a light ground the capsule keeps its dark-matte housing and visors; only
+   the ambient shadow softens so it reads as an object sitting on paper. The
+   closing screen flips polarity, so its lamp follows the surface, not the page. */
+[data-theme="light"] .lamp,
+[data-theme="dark"] .act--close .lamp {
+  --lamp-shadow-contact: 0 1px 2px color-mix(in oklab, #000 24%, transparent);
+  --lamp-shadow-near: 0 12px 26px -14px color-mix(in oklab, #000 30%, transparent);
+  --lamp-shadow-far: 0 34px 60px -34px color-mix(in oklab, #000 22%, transparent);
+}
+[data-theme="light"] .act--close .lamp {
+  --lamp-shadow-contact: 0 1px 1px color-mix(in oklab, #000 55%, transparent);
+  --lamp-shadow-near: 0 14px 30px -10px color-mix(in oklab, #000 80%, transparent);
+  --lamp-shadow-far: 0 44px 80px -40px color-mix(in oklab, #000 90%, transparent);
 }
 
 .lamp__screw {
@@ -221,11 +316,39 @@
 .hero__meta {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   gap: var(--sc-4);
   padding-bottom: clamp(1rem, 3vh, 2rem);
   border-bottom: 1px solid var(--sc-hairline);
 }
+
+.hero__meta-r {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sc-4);
+}
+
+.theme-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--sc-hairline-strong);
+  border-radius: 50%;
+  background: var(--sc-surface);
+  color: var(--sc-ink);
+  cursor: pointer;
+  transition: background-color 0.25s ease, border-color 0.25s ease,
+              color 0.25s ease, transform var(--sc-d-fast) var(--sc-ease-out);
+}
+.theme-toggle:hover { color: var(--sc-accent); border-color: var(--sc-accent); }
+.theme-toggle:active { transform: translateY(1px); }
+.theme-toggle__icon { width: 0.95rem; height: 0.95rem; }
+.theme-toggle__icon--moon { display: none; }
+[data-theme="light"] .theme-toggle__icon--sun { display: none; }
+[data-theme="light"] .theme-toggle__icon--moon { display: block; }
 
 .hero__mid {
   display: grid;
@@ -345,7 +468,7 @@
   top: clamp(1.25rem, 3.4vh, 2.5rem);
   left: var(--sc-gutter);
   display: grid;
-  color: var(--lamp-ready);
+  color: var(--state-ready);
 }
 
 /* three words stacked in one box; --lit cross-fades them with the lamps */
@@ -354,9 +477,9 @@
   opacity: var(--lit);
   white-space: nowrap;
 }
-.states__w--g { color: var(--lamp-ready); }
-.states__w--y { color: var(--lamp-working); }
-.states__w--r { color: var(--lamp-attn); }
+.states__w--g { color: var(--state-ready); }
+.states__w--y { color: var(--state-working); }
+.states__w--r { color: var(--state-attn); }
 
 /* The state curve. One trapezoid per lamp, built from two clamped ramps: the
    second lamp is the min() of its fade-in and its fade-out, so the light is on
@@ -757,13 +880,17 @@
 }
 
 /* -------------------------------------------------------------------- close
-   The inversion. Paper, the quietest type on the page, three underlined links. */
+   The inversion. Always the opposite surface to the page: paper in dark mode,
+   deep graphite in light mode. The quietest type on the page, three links. */
 
 .act--close {
-  background: var(--paper);
-  --sc-ink: var(--paper-ink);
-  --sc-ink-soft: var(--paper-ink-soft);
-  --sc-accent: var(--paper-accent);
+  background: var(--closing-bg);
+  --sc-ink: var(--closing-text);
+  --sc-ink-soft: var(--closing-muted);
+  --sc-hairline: var(--closing-border);
+  --sc-hairline-strong: var(--closing-border-strong);
+  --sc-accent: var(--closing-accent);
+  --sc-accent-ink: var(--closing-accent-ink);
   color: var(--sc-ink);
 }
 

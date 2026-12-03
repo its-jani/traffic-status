@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -7,6 +7,18 @@
 <meta name="description" content="A native Rust traffic light that floats above your desktop and shows what your AI coding agent is doing: green when it is ready, yellow while it works, red when it needs you. Windows 10/11 x64, one command to install.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0A0C10">
+<script>
+(function () {
+  var theme = 'dark';
+  try {
+    var saved = localStorage.getItem('traffic-status-theme');
+    if (saved === 'light' || saved === 'dark') theme = saved;
+  } catch (e) {}
+  document.documentElement.dataset.theme = theme;
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', theme === 'light' ? '#F4F3EE' : '#0A0C10');
+})();
+</script>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230A0C10'/><circle cx='16' cy='9' r='3.1' fill='%23E5484D' opacity='.3'/><circle cx='16' cy='16' r='3.1' fill='%23F2A33C' opacity='.3'/><circle cx='16' cy='23' r='3.1' fill='%232FCC6E'/></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -25,7 +37,13 @@
     <div data-sc-stage class="hero">
       <div class="hero__meta">
         <span class="mark">traffic-status</span>
-        <span class="mark hero__meta-r">v0.4.0 · Windows x64</span>
+        <div class="hero__meta-r">
+          <span class="mark">v0.4.0 · Windows x64</span>
+          <button class="theme-toggle" type="button" aria-label="Switch to light theme" title="Toggle theme">
+            <svg class="theme-toggle__icon theme-toggle__icon--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+            <svg class="theme-toggle__icon theme-toggle__icon--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>
+          </button>
+        </div>
       </div>
 
       <div class="hero__mid">
@@ -331,7 +349,39 @@
 </main>
 
 <script src="scrollcraft.js"></script>
-<script src="audit.js"></script>
 <script>ScrollCraft.mount(document.body);</script>
+<script>
+(function () {
+  var root = document.documentElement;
+  var btn = document.querySelector('.theme-toggle');
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (!btn) return;
+
+  var drifts = Array.prototype.map.call(
+    document.querySelectorAll('[data-sc-drift]'),
+    function (el) { return { el: el, dark: el.getAttribute('data-sc-drift') }; }
+  );
+
+  function sync() {
+    var light = root.dataset.theme === 'light';
+    btn.setAttribute('aria-label', light ? 'Switch to dark theme' : 'Switch to light theme');
+    if (meta) meta.setAttribute('content', light ? '#F4F3EE' : '#0A0C10');
+    drifts.forEach(function (d) {
+      d.el.setAttribute('data-sc-drift', light ? '#F4F3EE' : d.dark);
+    });
+    window.dispatchEvent(new Event('resize'));
+  }
+
+  btn.addEventListener('click', function () {
+    var next = root.dataset.theme === 'light' ? 'dark' : 'light';
+    root.dataset.theme = next;
+    try { localStorage.setItem('traffic-status-theme', next); } catch (e) {}
+    sync();
+  });
+
+  sync();
+})();
+</script>
+<script src="audit.js"></script>
 </body>
 </html>
