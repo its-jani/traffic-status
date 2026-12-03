@@ -330,7 +330,7 @@ impl eframe::App for TrafficStatusApp {
 
                     let painter = ui.painter_at(capsule_rect);
 
-                    render_authentic_traffic_light(
+                    render_frosted_traffic_light(
                         &painter,
                         capsule_rect,
                         self.red_weight,
@@ -405,9 +405,9 @@ impl eframe::App for TrafficStatusApp {
 /// Lamp color for one session, reused by the tab rail.
 fn lamp_color(state: LightState) -> Color32 {
     match state {
-        LightState::Red => Color32::from_rgb(229, 72, 77),
-        LightState::Yellow => Color32::from_rgb(242, 163, 60),
-        LightState::Green => Color32::from_rgb(47, 204, 110),
+        LightState::Red => Color32::from_rgb(248, 113, 113), // #F87171
+        LightState::Yellow => Color32::from_rgb(251, 191, 36), // #FBBF24
+        LightState::Green => Color32::from_rgb(74, 222, 128), // #4ADE80
         LightState::Off => Color32::from_rgb(80, 85, 100),
     }
 }
@@ -429,8 +429,69 @@ fn alt_held(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.modifiers.alt)
 }
 
-/// Renders the reference video authentic hardware capsule housing, 3D visor cowls, and dotted LED lenses.
-fn render_authentic_traffic_light(
+/// Frosted silicone/glass optical palette for a single lamp.
+#[derive(Clone, Copy)]
+struct LampPalette {
+    inactive_lit: Color32,
+    inactive_shadow: Color32,
+    active_edge: Color32,
+    active_mid: Color32,
+    active_core: Color32,
+    rim_tint: Color32,
+}
+
+const RED_PALETTE: LampPalette = LampPalette {
+    inactive_lit: Color32::from_rgb(158, 90, 99), // #9E5A63
+    inactive_shadow: Color32::from_rgb(110, 63, 70), // #6E3F46
+    active_edge: Color32::from_rgb(218, 56, 66),
+    active_mid: Color32::from_rgb(248, 113, 113), // #F87171
+    active_core: Color32::from_rgb(252, 152, 152),
+    rim_tint: Color32::from_rgb(254, 180, 180),
+};
+
+const YELLOW_PALETTE: LampPalette = LampPalette {
+    inactive_lit: Color32::from_rgb(166, 142, 116), // #A68E74
+    inactive_shadow: Color32::from_rgb(117, 99, 80), // #756350
+    active_edge: Color32::from_rgb(217, 138, 18),
+    active_mid: Color32::from_rgb(251, 191, 36), // #FBBF24
+    active_core: Color32::from_rgb(253, 218, 110),
+    rim_tint: Color32::from_rgb(254, 232, 160),
+};
+
+const GREEN_PALETTE: LampPalette = LampPalette {
+    inactive_lit: Color32::from_rgb(58, 79, 72),    // #3A4F48
+    inactive_shadow: Color32::from_rgb(40, 56, 51), // #283833
+    active_edge: Color32::from_rgb(52, 211, 153),   // #34D399
+    active_mid: Color32::from_rgb(74, 222, 128),    // #4ADE80
+    active_core: Color32::from_rgb(110, 235, 165),
+    rim_tint: Color32::from_rgb(155, 245, 195),
+};
+
+#[inline]
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
+}
+
+#[inline]
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    Color32::from_rgba_unmultiplied(
+        lerp_f32(a.r() as f32, b.r() as f32, t).round() as u8,
+        lerp_f32(a.g() as f32, b.g() as f32, t).round() as u8,
+        lerp_f32(a.b() as f32, b.b() as f32, t).round() as u8,
+        lerp_f32(a.a() as f32, b.a() as f32, t).round() as u8,
+    )
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Renders the frosted industrial hardware capsule, sculpted 3D visor cowls,
+/// and smooth subsurface diffuser lenses at exact `104x280` design proportions.
+fn render_frosted_traffic_light(
     painter: &egui::Painter,
     rect: Rect,
     red_weight: f32,
@@ -438,354 +499,314 @@ fn render_authentic_traffic_light(
     green_weight: f32,
     red_pulse: f32,
 ) {
-    // Everything is authored against the 104 px design width, then scaled.
     let s = rect.width() / CAPSULE_WIDTH;
-    let corner_rounding = Rounding::same(rect.width() * 0.5);
-
-    // 1. Multi-Stage Realistic Drop Shadows (as defined in reference styles.css)
-    // 0 14px 30px -10px rgba(0, 0, 0, 0.8)
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, 8.0 * s)).expand(1.0 * s),
-        corner_rounding,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 130),
-    );
-    // 0 44px 80px -40px rgba(0, 0, 0, 0.9)
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, 18.0 * s)).expand(3.0 * s),
-        corner_rounding,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 75),
-    );
-
-    // 2. Main Matte Hardware Housing (#191D23 from reference design)
-    painter.rect_filled(rect, corner_rounding, Color32::from_rgb(25, 29, 35));
-
-    // Subtle brushed metallic gradient overlay (100deg highlight on top left)
-    painter.rect_stroke(
-        rect,
-        corner_rounding,
-        Stroke::new(
-            1.2_f32 * s,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 42),
-        ),
-    );
-    // Dark bottom inset edge
-    painter.rect_stroke(
-        rect.shrink(1.0 * s),
-        Rounding::same(rect.width() * 0.5 - 1.0 * s),
-        Stroke::new(1.0_f32 * s, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
-    );
+    draw_frosted_capsule_body(painter, rect, s);
 
     let center_x = rect.center().x;
-
-    // 3. Hardware Screws (calc(var(--lamp-w) * 0.085) ~ 8.8px from top/bottom curve)
-    draw_screw(painter, Pos2::new(center_x, rect.min.y + 11.5 * s), s);
-    draw_screw(painter, Pos2::new(center_x, rect.max.y - 11.5 * s), s);
-
-    // 4. Lamp Dimensions (72px diameter = 36px radius at scale 1.0)
     let lamp_radius = 36.0 * s;
     let start_y = rect.min.y + 24.5 * s + lamp_radius; // 60.5
-    let step_y = 80.0 * s; // Spacing between centers
+    let step_y = 80.0 * s;
 
     let centers = [
-        Pos2::new(center_x, start_y),                // RED (Top)
-        Pos2::new(center_x, start_y + step_y),       // YELLOW (Middle)
-        Pos2::new(center_x, start_y + step_y * 2.0), // GREEN (Bottom)
+        Pos2::new(center_x, start_y),
+        Pos2::new(center_x, start_y + step_y),
+        Pos2::new(center_x, start_y + step_y * 2.0),
     ];
 
-    // RED (Top) - #E5484D / #FF1744, breathing while a session is blocked
-    draw_reference_lamp(
+    draw_frosted_lamp(
         painter,
         centers[0],
         lamp_radius,
-        red_weight,
-        Color32::from_rgb(229, 72, 77),
-        Color32::from_rgb(46, 20, 24),
-        Color32::from_rgb(255, 23, 68),
-        red_pulse,
+        red_weight * red_pulse,
+        &RED_PALETTE,
         s,
     );
-
-    // YELLOW (Middle) - #F2A33C / #FFB300, steady after its fade-in
-    draw_reference_lamp(
+    draw_frosted_lamp(
         painter,
         centers[1],
         lamp_radius,
         yellow_weight,
-        Color32::from_rgb(242, 163, 60),
-        Color32::from_rgb(48, 32, 16),
-        Color32::from_rgb(255, 179, 0),
-        1.0,
+        &YELLOW_PALETTE,
         s,
     );
-
-    // GREEN (Bottom) - #2FCC6E / #00E676, steady after its fade-in
-    draw_reference_lamp(
+    draw_frosted_lamp(
         painter,
         centers[2],
         lamp_radius,
         green_weight,
-        Color32::from_rgb(47, 204, 110),
-        Color32::from_rgb(18, 44, 28),
-        Color32::from_rgb(0, 230, 118),
-        1.0,
+        &GREEN_PALETTE,
         s,
     );
 }
 
-/// Draws an authentic metallic countersunk screw matching the reference styles.css
-fn draw_screw(painter: &egui::Painter, pos: Pos2, s: f32) {
-    let screw_radius = 3.2 * s;
-    // Outer shadow
-    painter.circle_filled(
-        Pos2::new(pos.x, pos.y + 0.5 * s),
-        screw_radius,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 160),
+/// Sculpted matte slate-charcoal capsule (`#252A32` / `#1E232A`) with subtle
+/// top-lit ambient bevel shading and soft elevation shadow.
+fn draw_frosted_capsule_body(painter: &egui::Painter, rect: Rect, s: f32) {
+    let corner_rounding = Rounding::same(rect.width() * 0.5);
+
+    // 1. Soft outer elevation shadow (cleanly tapered so nothing clips sharply)
+    painter.rect_filled(
+        rect.translate(Vec2::new(0.0, 3.0 * s)).expand(1.5 * s),
+        Rounding::same(rect.width() * 0.5 + 1.5 * s),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 58),
     );
-    // Outer screw rim (#3A424C -> #101317)
-    painter.circle_filled(pos, screw_radius, Color32::from_rgb(42, 48, 56));
-    painter.circle_stroke(
-        pos,
-        screw_radius,
+    painter.rect_filled(
+        rect.translate(Vec2::new(0.0, 1.5 * s)).expand(0.5 * s),
+        Rounding::same(rect.width() * 0.5 + 0.5 * s),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 82),
+    );
+
+    // 2. Matte slate-charcoal shell base (#1E232A) with subtle sculpted top fill (#252A32)
+    painter.rect_filled(rect, corner_rounding, Color32::from_rgb(30, 35, 42));
+
+    // Upper bevel ambient sheen (smoothly faded lower boundary, confined to capsule width)
+    let upper_sheen = Rect::from_min_max(
+        rect.min,
+        Pos2::new(rect.max.x, rect.min.y + rect.height() * 0.52),
+    );
+    painter.rect_filled(
+        upper_sheen,
+        Rounding {
+            nw: rect.width() * 0.5,
+            ne: rect.width() * 0.5,
+            sw: rect.width() * 0.25,
+            se: rect.width() * 0.25,
+        },
+        Color32::from_rgba_unmultiplied(37, 42, 50, 175),
+    );
+
+    // Subtle single-pixel top-lit ambient edge highlight & soft lower grounding edge
+    painter.rect_stroke(
+        rect,
+        corner_rounding,
         Stroke::new(
-            0.6_f32 * s,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 48),
+            1.0_f32 * s,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
         ),
     );
-    // Inner socket recess
-    painter.circle_filled(pos, 2.2 * s, Color32::from_rgb(16, 19, 23));
-    // Center screw slot
-    painter.line_segment(
-        [
-            Pos2::new(pos.x - 1.5 * s, pos.y),
-            Pos2::new(pos.x + 1.5 * s, pos.y),
-        ],
-        Stroke::new(0.8_f32 * s, Color32::from_rgba_unmultiplied(0, 0, 0, 200)),
+    painter.rect_stroke(
+        rect.shrink(0.8 * s),
+        Rounding::same(rect.width() * 0.5 - 0.8 * s),
+        Stroke::new(0.8_f32 * s, Color32::from_rgba_unmultiplied(0, 0, 0, 95)),
     );
 }
 
-/// Draws a lamp matching the reference video design:
-/// - Recessed seating socket (#2E353E to #0B0E12)
-/// - Crisp optical lens with all lighting strictly contained inside the lamp aperture
-/// - Glass lens with unlit baseline reflection (16% color) blending to 100% lit
-/// - 3D visor cowl with downward shadow
-/// - Dotted LED emitter grid
-#[allow(clippy::too_many_arguments)]
-fn draw_reference_lamp(
+/// Recessed aperture + frosted matte diffuser lens + sculpted 3D visor cowl.
+fn draw_frosted_lamp(
     painter: &egui::Painter,
     center: Pos2,
     radius: f32,
     weight: f32,
-    lit_color: Color32,
-    unlit_color: Color32,
-    glow_color: Color32,
-    pulse: f32,
+    palette: &LampPalette,
     s: f32,
 ) {
-    let effective_weight = weight * pulse;
+    let w = weight.clamp(0.0, 1.0);
 
-    // 1. Recessed Bezel Ring Socket (Dark mounting frame)
-    let socket_radius = radius + 2.0 * s;
-    painter.circle_filled(center, socket_radius, Color32::from_rgb(12, 15, 19));
+    // 1. Dark recessed seating well behind the frosted lens
+    let recess_r = radius + 2.0 * s;
+    painter.circle_filled(center, recess_r, Color32::from_rgb(17, 20, 25));
     painter.circle_stroke(
         center,
-        socket_radius,
-        Stroke::new(1.0_f32 * s, Color32::from_rgba_unmultiplied(0, 0, 0, 230)),
-    );
-    // Outer subtle bezel highlight on upper rim
-    painter.circle_stroke(
-        center,
-        socket_radius - 0.5 * s,
-        Stroke::new(
-            0.6_f32 * s,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 18),
-        ),
+        recess_r,
+        Stroke::new(0.8_f32 * s, Color32::from_rgba_unmultiplied(0, 0, 0, 150)),
     );
 
-    // 2. Base Glass Lens Color (Smoothly blended from unlit 16% baseline to 100% lit)
-    let t = effective_weight.clamp(0.0, 1.0);
-    let r = ((1.0 - t) * unlit_color.r() as f32 + t * lit_color.r() as f32) as u8;
-    let g = ((1.0 - t) * unlit_color.g() as f32 + t * lit_color.g() as f32) as u8;
-    let b = ((1.0 - t) * unlit_color.b() as f32 + t * lit_color.b() as f32) as u8;
-    let lens_color = Color32::from_rgb(r, g, b);
+    // 2. Smooth vertex-colored radial subsurface diffuser lens (strictly within `radius`)
+    draw_frosted_lens_mesh(painter, center, radius, w, palette);
 
-    // Lens glass body - STRICTLY CONFINED TO RADIUS
-    painter.circle_filled(center, radius, lens_color);
-
-    // 3. Internal Lens Illumination Core (Strictly confined inside the lens - NEVER outside radius)
-    if effective_weight > 0.02 {
-        // Inner luminous glow core (radius * 0.82)
-        let alpha_core = (105.0 * effective_weight) as u8;
-        painter.circle_filled(
+    // 3. Soft inner rim diffusion glow when lit (contained strictly inside `radius`)
+    if w > 0.02 {
+        painter.circle_stroke(
             center,
-            radius * 0.82,
-            Color32::from_rgba_unmultiplied(
-                glow_color.r(),
-                glow_color.g(),
-                glow_color.b(),
-                alpha_core,
+            radius - 1.2 * s,
+            Stroke::new(
+                2.0_f32 * s,
+                Color32::from_rgba_unmultiplied(
+                    palette.rim_tint.r(),
+                    palette.rim_tint.g(),
+                    palette.rim_tint.b(),
+                    (52.0 * w) as u8,
+                ),
             ),
-        );
-        // Saturated center bloom (radius * 0.52)
-        let alpha_mid = (150.0 * effective_weight) as u8;
-        painter.circle_filled(
-            center,
-            radius * 0.52,
-            Color32::from_rgba_unmultiplied(
-                glow_color.r(),
-                glow_color.g(),
-                glow_color.b(),
-                alpha_mid,
-            ),
-        );
-        // Center hot-spot (radius * 0.28)
-        let alpha_hot = (180.0 * effective_weight) as u8;
-        painter.circle_filled(
-            center,
-            radius * 0.28,
-            Color32::from_rgba_unmultiplied(255, 255, 255, alpha_hot),
         );
     }
 
-    // 4. Fine-grained Dotted LED Matrix Grid Texture (inside radius - 2.8)
-    draw_grid_led_matrix(painter, center, radius, effective_weight, s);
-
-    // 5. Downward Visor Cast Shadow on upper half of lens
-    let shadow_rect = Rect::from_min_max(
-        Pos2::new(center.x - radius + 1.5 * s, center.y - radius),
-        Pos2::new(center.x + radius - 1.5 * s, center.y + 3.0 * s),
-    );
-    painter.rect_filled(
-        shadow_rect,
-        Rounding::same(radius * 0.35),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 85),
-    );
-
-    // 6. Crisp Lens Glass Outer Rim Stroke (Defines the exact circular boundary)
-    let rim_highlight_alpha = (30.0 + 45.0 * effective_weight) as u8;
+    // Gentle frosted glass perimeter definition
     painter.circle_stroke(
         center,
         radius,
         Stroke::new(
-            1.2_f32 * s,
-            Color32::from_rgba_unmultiplied(255, 255, 255, rim_highlight_alpha),
-        ),
-    );
-    // Dark inner rim ring right inside the edge
-    painter.circle_stroke(
-        center,
-        radius - 0.8 * s,
-        Stroke::new(0.8_f32 * s, Color32::from_rgba_unmultiplied(0, 0, 0, 160)),
-    );
-
-    // 7. 3D Cylindrical Visor Cowl (Sun Shade Dome)
-    draw_3d_visor_cowl(painter, center, radius, s);
-}
-
-/// Draws the realistic 3D visor cowl matching reference video:
-/// 3D layered cylindrical shroud framing the top aperture, casting inner shadows and catching rim light.
-fn draw_3d_visor_cowl(painter: &egui::Painter, center: Pos2, radius: f32, s: f32) {
-    let visor_r = radius + 3.0 * s;
-
-    // Outer Visor Body: Layered arcs creating 3D cylindrical projection
-    // Shroud top body (#2B323B down to #0E1115)
-    for i in 0..4 {
-        let offset_y = -(i as f32) * 1.0 * s;
-        let arc_r = visor_r + (i as f32) * 0.4 * s;
-        let c = Pos2::new(center.x, center.y + offset_y);
-        let shade = (38 - i * 7) as u8;
-        draw_arc(
-            painter,
-            c,
-            arc_r,
-            -2.92,
-            -0.22,
-            Stroke::new(2.8_f32 * s, Color32::from_rgb(shade, shade + 5, shade + 12)),
-        );
-    }
-
-    // Top outer visor rim highlight (catches subtle top directional ambient light)
-    draw_arc(
-        painter,
-        Pos2::new(center.x, center.y - 3.2 * s),
-        visor_r + 1.2 * s,
-        -2.75,
-        -0.39,
-        Stroke::new(
             0.9_f32 * s,
-            Color32::from_rgba_unmultiplied(180, 195, 215, 60),
+            Color32::from_rgba_unmultiplied(12, 14, 18, 175),
         ),
     );
 
-    // Inner cowl lip (deep dark shadow defining the underside)
-    draw_arc(
-        painter,
-        center,
-        radius + 0.8 * s,
-        -3.00,
-        -0.14,
-        Stroke::new(2.4_f32 * s, Color32::from_rgba_unmultiplied(8, 10, 14, 240)),
-    );
+    // 4. Sculpted 3D cylindrical visor hood wrapping upper aperture
+    draw_sculpted_visor_cowl(painter, center, radius, s);
 }
 
-/// Draws fine-grained dotted LED matrix grid (matching reference CSS background-size: 11% 11%)
-fn draw_grid_led_matrix(painter: &egui::Painter, center: Pos2, radius: f32, weight: f32, s: f32) {
-    let grid_step = 6.2 * s; // ~9x9 grid across the 72px aperture
-    let dot_r = 1.05 * s;
-    let radius_sq = (radius - 2.8 * s) * (radius - 2.8 * s);
-
-    let min_k = -5;
-    let max_k = 5;
-
-    for dy in min_k..=max_k {
-        for dx in min_k..=max_k {
-            let offset_x = dx as f32 * grid_step;
-            let offset_y = dy as f32 * grid_step;
-            let dist_sq = offset_x * offset_x + offset_y * offset_y;
-
-            if dist_sq <= radius_sq {
-                let pos = Pos2::new(center.x + offset_x, center.y + offset_y);
-                let norm_dist = (dist_sq / radius_sq).sqrt();
-
-                if weight > 0.05 {
-                    // Active LED dot emitter: brighter at center, soft edge
-                    let center_boost = (1.0 - norm_dist * 0.4).max(0.5);
-                    let alpha = ((140.0 + 115.0 * center_boost) * weight).clamp(0.0, 255.0) as u8;
-                    painter.circle_filled(
-                        pos,
-                        dot_r * (0.95 + 0.25 * weight),
-                        Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
-                    );
-                } else {
-                    // Unlit glass dot texture
-                    painter.circle_filled(
-                        pos,
-                        dot_r * 0.8,
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 28),
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// Helper to render a smooth stroked curved arc.
-fn draw_arc(
+/// Renders a GPU-interpolated frosted lens disc with:
+/// - Smooth radial subsurface diffusion (no harsh white center hotspots)
+/// - Realistic curved dark cast shadow from the overhead visor on the upper third
+fn draw_frosted_lens_mesh(
     painter: &egui::Painter,
     center: Pos2,
     radius: f32,
-    start_angle: f32,
-    end_angle: f32,
-    stroke: Stroke,
+    weight: f32,
+    palette: &LampPalette,
 ) {
-    let steps = 28;
-    let mut points = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let angle = start_angle + (end_angle - start_angle) * t;
-        points.push(Pos2::new(
-            center.x + radius * angle.cos(),
-            center.y + radius * angle.sin(),
-        ));
+    const SEGMENTS: usize = 48;
+    const RINGS: usize = 7;
+
+    let sample_color = |offset_x: f32, offset_y: f32| -> Color32 {
+        let r_norm = ((offset_x * offset_x + offset_y * offset_y).sqrt() / radius).clamp(0.0, 1.0);
+        let x_norm = (offset_x / radius).clamp(-1.0, 1.0);
+        let y_norm = (offset_y / radius).clamp(-1.0, 1.0);
+
+        // Curved visor cast shadow across the upper third of the lens.
+        let shadow_boundary = -0.18 - 0.16 * (1.0 - x_norm * x_norm);
+        let shadow_factor =
+            1.0 - smoothstep(shadow_boundary - 0.18, shadow_boundary + 0.18, y_norm);
+
+        // Unlit frosted silicone diffuser blends between lit lower tint and shadowed upper tint.
+        let inactive = lerp_color(palette.inactive_lit, palette.inactive_shadow, shadow_factor);
+        // Subtle frosted curvature dimming near outer rim even when unlit.
+        let inactive = lerp_color(inactive, palette.inactive_shadow, r_norm * r_norm * 0.25);
+
+        // Active subsurface diffusion: deeper rich edge -> saturated mid -> soft luminous core.
+        let active_body = if r_norm < 0.55 {
+            lerp_color(palette.active_core, palette.active_mid, r_norm / 0.55)
+        } else {
+            lerp_color(
+                palette.active_mid,
+                palette.active_edge,
+                (r_norm - 0.55) / 0.45,
+            )
+        };
+        // Even lit glass shows a gentle curved shadow directly under the visor lip.
+        let active_shaded = lerp_color(
+            active_body,
+            Color32::from_rgb(
+                (active_body.r() as f32 * 0.72) as u8,
+                (active_body.g() as f32 * 0.72) as u8,
+                (active_body.b() as f32 * 0.72) as u8,
+            ),
+            shadow_factor * 0.62,
+        );
+
+        lerp_color(inactive, active_shaded, weight)
+    };
+
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, sample_color(0.0, 0.0));
+
+    for ring in 1..=RINGS {
+        let ring_r = radius * (ring as f32 / RINGS as f32);
+        for seg in 0..SEGMENTS {
+            let angle = (seg as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
+            let ox = ring_r * angle.cos();
+            let oy = ring_r * angle.sin();
+            mesh.colored_vertex(
+                Pos2::new(center.x + ox, center.y + oy),
+                sample_color(ox, oy),
+            );
+        }
     }
-    painter.add(egui::Shape::line(points, stroke));
+
+    // Center fan -> ring 1
+    for seg in 0..SEGMENTS {
+        let next = (seg + 1) % SEGMENTS;
+        mesh.add_triangle(0, 1 + seg as u32, 1 + next as u32);
+    }
+
+    // Concentric quads -> ring 2..RINGS
+    for ring in 1..RINGS {
+        let inner_start = 1 + (ring - 1) * SEGMENTS;
+        let outer_start = 1 + ring * SEGMENTS;
+        for seg in 0..SEGMENTS {
+            let next = (seg + 1) % SEGMENTS;
+            let i0 = (inner_start + seg) as u32;
+            let i1 = (inner_start + next) as u32;
+            let o0 = (outer_start + seg) as u32;
+            let o1 = (outer_start + next) as u32;
+            mesh.add_triangle(i0, o0, o1);
+            mesh.add_triangle(i0, o1, i1);
+        }
+    }
+
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Renders a thick, smooth 3D cylindrical visor hood above the aperture with
+/// a soft top specular highlight and deep recessed underside lip.
+fn draw_sculpted_visor_cowl(painter: &egui::Painter, center: Pos2, radius: f32, s: f32) {
+    const SEGMENTS: usize = 36;
+    let start_angle: f32 = -std::f32::consts::PI * 0.96;
+    let end_angle: f32 = -std::f32::consts::PI * 0.04;
+
+    let inner_r = radius - 0.4 * s;
+    let hood_thickness = 5.4 * s;
+
+    let color_lip = Color32::from_rgb(13, 16, 21);
+    let color_body = Color32::from_rgb(33, 38, 46);
+    let color_crest = Color32::from_rgb(58, 66, 78);
+
+    let mut mesh = egui::Mesh::default();
+    let mut crest_points = Vec::with_capacity(SEGMENTS + 1);
+    let mut lip_points = Vec::with_capacity(SEGMENTS + 1);
+
+    for i in 0..=SEGMENTS {
+        let t = i as f32 / SEGMENTS as f32;
+        let angle = lerp_f32(start_angle, end_angle, t);
+        // Thickest at the top center (-PI/2), tapering gracefully into the housing cheeks.
+        let arch = (t * std::f32::consts::PI).sin().powf(0.72);
+        let local_thick = 1.6 * s + hood_thickness * arch;
+
+        let cos_a = angle.cos();
+        let sin_a = angle.sin();
+
+        let p_inner = Pos2::new(center.x + inner_r * cos_a, center.y + inner_r * sin_a);
+        let p_mid = Pos2::new(
+            center.x + (inner_r + local_thick * 0.55) * cos_a,
+            center.y + (inner_r + local_thick * 0.55) * sin_a - 0.6 * s * arch,
+        );
+        let p_outer = Pos2::new(
+            center.x + (inner_r + local_thick) * cos_a,
+            center.y + (inner_r + local_thick) * sin_a - 1.2 * s * arch,
+        );
+
+        mesh.colored_vertex(p_inner, color_lip);
+        mesh.colored_vertex(p_mid, lerp_color(color_lip, color_body, arch));
+        mesh.colored_vertex(p_outer, lerp_color(color_body, color_crest, arch));
+
+        crest_points.push(p_outer);
+        lip_points.push(p_inner);
+    }
+
+    for i in 0..SEGMENTS {
+        let base = (i * 3) as u32;
+        let next = ((i + 1) * 3) as u32;
+        // Inner-to-mid band
+        mesh.add_triangle(base, base + 1, next + 1);
+        mesh.add_triangle(base, next + 1, next);
+        // Mid-to-outer band
+        mesh.add_triangle(base + 1, base + 2, next + 2);
+        mesh.add_triangle(base + 1, next + 2, next + 1);
+    }
+
+    painter.add(egui::Shape::mesh(mesh));
+
+    // Soft top specular highlight catching overhead light
+    painter.add(egui::Shape::line(
+        crest_points,
+        Stroke::new(
+            0.9_f32 * s,
+            Color32::from_rgba_unmultiplied(210, 222, 238, 42),
+        ),
+    ));
+    // Crisp dark underside visor lip
+    painter.add(egui::Shape::line(
+        lip_points,
+        Stroke::new(1.4_f32 * s, Color32::from_rgba_unmultiplied(8, 10, 14, 220)),
+    ));
 }
