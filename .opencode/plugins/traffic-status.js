@@ -7,6 +7,7 @@ import os from "node:os";
 
 const PORT = process.env.TRAFFIC_STATUS_PORT || "8765";
 const BASE_URL = `http://127.0.0.1:${PORT}`;
+const STATE_TIMEOUT_MS = 8;
 
 async function isDaemonRunning() {
   try {
@@ -59,37 +60,34 @@ async function ensureDaemonRunning() {
 }
 
 async function sendTrafficPayload(endpoint, body, autoStart = false) {
-  // Tag every payload with a stable agent name; the daemon stores it per session
-  // and multiplexes concurrent agents with Red > Yellow > Green precedence.
-  const payload = { source: "OpenCode", ...body };
+  // Tag every payload with the agent name and OpenCode's PID so the daemon
+  // auto-closes this session as soon as OpenCode or its terminal exits.
+  const payload = { source: "OpenCode", parent_pid: process.pid, ...body };
+  const controller = new AbortController();
+  const timeoutMs = autoStart ? 1000 : STATE_TIMEOUT_MS;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     if (autoStart) {
-      await ensureDaemonRunning();
+      const started = await ensureDaemonRunning();
+      if (!started) return false;
     }
     const res = await fetch(`${BASE_URL}${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
     return res.ok;
-  } catch (e) {
-    if (!autoStart && (await ensureDaemonRunning())) {
-      try {
-        const retryRes = await fetch(`${BASE_URL}${endpoint}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        return retryRes.ok;
-      } catch {
-        return false;
-      }
-    }
+  } catch {
+    // Never auto-spawn on background /state calls; fail silently in <10ms.
     return false;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-let isSessionActive = true;
+// Strict opt-in: remains inactive until the user explicitly runs `/traffic on`.
+let isSessionActive = false;
 // Unique per OpenCode process, so two agents in separate terminals never
 // overwrite each other's light.
 const SESSION_PREFIX = `opencode-${process.pid}`;
@@ -143,8 +141,8 @@ export const TrafficStatusPlugin = async (_ctx) => {
           }
           if (args.action === "ghost") {
             const enable = (args.message || "on").toLowerCase() !== "off";
-            const ok = await sendTrafficPayload("/config", { ghost: enable }, true);
-            if (!ok) return "Failed to reach Traffic Status daemon.";
+            const ok = await sendTrafficPayload("/config", { ghost: enable }, false);
+            if (!ok) return "Traffic Status is not running. Run /traffic on first.";
             return enable
               ? "Ghost mode enabled — clicks pass through, hold Alt to drag 👻"
               : "Ghost mode disabled 🖱️";
@@ -152,8 +150,10 @@ export const TrafficStatusPlugin = async (_ctx) => {
           if (args.action === "scale") {
             const scale = Number.parseFloat(args.message || "1");
             if (!Number.isFinite(scale)) return "Usage: traffic scale <0.5-2.0>";
-            const ok = await sendTrafficPayload("/config", { scale }, true);
-            return ok ? `Widget scale set to ${scale}x 🔍` : "Failed to reach Traffic Status daemon.";
+            const ok = await sendTrafficPayload("/config", { scale }, false);
+            return ok
+              ? `Widget scale set to ${scale}x 🔍`
+              : "Traffic Status is not running. Run /traffic on first.";
           }
           if (isSessionActive) {
             await sendTrafficPayload("/state", {
@@ -284,6 +284,29 @@ export const TrafficStatusPlugin = async (_ctx) => {
     "command.execute.before": async (input) => {
       bindSession(input.sessionID);
       isAwaitingInput = false;
+      const cmd = (input.command || "").trim().toLowerCase();
+      const cmdArgs = (input.arguments || "").trim().toLowerCase();
+      if (cmd === "traffic") {
+        if (cmdArgs.startsWith("off") || cmdArgs.startsWith("shutdown") || cmdArgs.startsWith("clear")) {
+          isSessionActive = false;
+          await sendTrafficPayload("/session/off", { session_id: activeSessionId });
+          return;
+        }
+        if (cmdArgs === "" || cmdArgs.startsWith("on")) {
+          isSessionActive = true;
+          await sendTrafficPayload(
+            "/session/on",
+            {
+              session_id: activeSessionId,
+              label: "OpenCode",
+              state: "yellow",
+              message: "Activating Traffic Status... 🟡",
+            },
+            true
+          );
+          return;
+        }
+      }
       if (isSessionActive) {
         await sendTrafficPayload("/state", {
           session_id: activeSessionId,

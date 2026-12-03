@@ -164,18 +164,40 @@ impl SessionStore {
         expired
     }
 
+    /// Remove sessions whose owning parent process has terminated.
+    ///
+    /// Returns [`AppEffect::CloseWindow`] + [`AppEffect::ExitProcess`] as soon as
+    /// `sessions` becomes empty so the widget never lingers orphaned on screen.
+    pub fn prune_dead_parents<F>(&mut self, is_alive: F) -> Vec<AppEffect>
+    where
+        F: Fn(u32) -> bool,
+    {
+        let dead: Vec<String> = self
+            .sessions
+            .iter()
+            .filter_map(|(id, entry)| {
+                let pid = entry.parent_pid?;
+                (!is_alive(pid)).then(|| id.clone())
+            })
+            .collect();
+
+        if dead.is_empty() {
+            return Vec::new();
+        }
+
+        for id in &dead {
+            self.remove_session(id);
+        }
+        self.removal_effects()
+    }
+
     /// Prune against the wall clock and translate the result into UI effects.
     pub fn prune_stale(&mut self, ttl: Duration) -> Vec<AppEffect> {
         let expired = self.prune_stale_at(Instant::now(), ttl);
         if expired.is_empty() {
             return Vec::new();
         }
-        if self.order.is_empty() {
-            // Every real session went stale: fall back to the idle placeholder
-            // instead of leaving an empty window behind.
-            *self = SessionStore::with_default_session();
-        }
-        vec![AppEffect::Repaint]
+        self.removal_effects()
     }
 
     pub fn apply(&mut self, cmd: IpcCommand) -> Vec<AppEffect> {
@@ -185,6 +207,7 @@ impl SessionStore {
                 state,
                 label,
                 source,
+                parent_pid,
                 message,
             } => {
                 // `off` from a live session frees its slot immediately.
@@ -203,6 +226,9 @@ impl SessionStore {
                     if source.is_some() {
                         session.source = source;
                     }
+                    if let Some(pid) = parent_pid.filter(|&p| p > 0) {
+                        session.parent_pid = Some(pid);
+                    }
                     if message.is_some() {
                         session.message = message;
                     }
@@ -210,6 +236,7 @@ impl SessionStore {
                 } else {
                     let mut session =
                         SessionEntry::new(session_id.clone(), label, source, Some(state));
+                    session.parent_pid = parent_pid.filter(|&p| p > 0);
                     session.message = message;
                     self.sessions.insert(session_id.clone(), session);
                     self.push_order_if_missing(&session_id);
@@ -221,6 +248,7 @@ impl SessionStore {
                 session_id,
                 label,
                 source,
+                parent_pid,
                 initial_state,
             } => {
                 self.replace_placeholder(&session_id);
@@ -232,13 +260,17 @@ impl SessionStore {
                     if source.is_some() {
                         session.source = source;
                     }
+                    if let Some(pid) = parent_pid.filter(|&p| p > 0) {
+                        session.parent_pid = Some(pid);
+                    }
                     if let Some(st) = initial_state {
                         session.state = st;
                     }
                     session.last_updated = Instant::now();
                 } else {
-                    let session =
+                    let mut session =
                         SessionEntry::new(session_id.clone(), label, source, initial_state);
+                    session.parent_pid = parent_pid.filter(|&p| p > 0);
                     self.sessions.insert(session_id.clone(), session);
                     self.push_order_if_missing(&session_id);
                 }
@@ -279,6 +311,7 @@ mod tests {
             state,
             label: None,
             source: None,
+            parent_pid: None,
             message: None,
         });
     }
@@ -299,6 +332,7 @@ mod tests {
             state: LightState::Red,
             label: None,
             source: None,
+            parent_pid: Some(1234),
             message: Some("boom".into()),
         });
         assert!(effects.is_empty());
@@ -306,6 +340,7 @@ mod tests {
         assert_eq!(s.order(), ["session-1"]);
         assert_eq!(s.active_id(), Some("session-1"));
         assert_eq!(s.sessions()["session-1"].message.as_deref(), Some("boom"));
+        assert_eq!(s.sessions()["session-1"].parent_pid, Some(1234));
     }
 
     #[test]
@@ -315,6 +350,7 @@ mod tests {
             session_id: "session-2".into(),
             label: Some("Builder".into()),
             source: Some("OpenCode".into()),
+            parent_pid: Some(5678),
             initial_state: Some(LightState::Yellow),
         });
         assert_eq!(
@@ -330,6 +366,7 @@ mod tests {
             s.sessions()["session-2"].source.as_deref(),
             Some("OpenCode")
         );
+        assert_eq!(s.sessions()["session-2"].parent_pid, Some(5678));
         assert!(s.has_active_animation());
     }
 
@@ -340,12 +377,14 @@ mod tests {
             session_id: "a".into(),
             label: None,
             source: None,
+            parent_pid: None,
             initial_state: None,
         });
         s.apply(IpcCommand::SessionOn {
             session_id: "b".into(),
             label: None,
             source: None,
+            parent_pid: None,
             initial_state: None,
         });
         assert_eq!(s.active_id(), Some("b"));
@@ -386,6 +425,7 @@ mod tests {
             state: LightState::Off,
             label: None,
             source: None,
+            parent_pid: None,
             message: None,
         });
         assert_eq!(effects, vec![AppEffect::Repaint]);
@@ -505,17 +545,63 @@ mod tests {
     }
 
     #[test]
-    fn pruning_everything_reseeds_the_placeholder() {
+    fn pruning_everything_exits_instead_of_lingering() {
         let mut s = store();
         set(&mut s, "gone", LightState::Yellow);
         s.sessions.get_mut("gone").unwrap().last_updated =
             Instant::now() - SESSION_TTL - Duration::from_secs(1);
 
         let effects = s.prune_stale(SESSION_TTL);
+        assert_eq!(
+            effects,
+            vec![AppEffect::CloseWindow, AppEffect::ExitProcess]
+        );
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn dead_parent_process_removes_session_and_exits_when_empty() {
+        let mut s = store();
+        s.apply(IpcCommand::SessionOn {
+            session_id: "opencode-100".into(),
+            label: Some("OpenCode".into()),
+            source: Some("OpenCode".into()),
+            parent_pid: Some(100),
+            initial_state: Some(LightState::Yellow),
+        });
+        s.apply(IpcCommand::SessionOn {
+            session_id: "qoder-200".into(),
+            label: Some("Qoder".into()),
+            source: Some("Qoder".into()),
+            parent_pid: Some(200),
+            initial_state: Some(LightState::Green),
+        });
+
+        // Both parents alive -> no effect.
+        assert!(s
+            .prune_dead_parents(|pid| pid == 100 || pid == 200)
+            .is_empty());
+
+        // Parent 100 exits -> session opencode-100 removed, qoder-200 keeps daemon alive.
+        let effects = s.prune_dead_parents(|pid| pid == 200);
         assert_eq!(effects, vec![AppEffect::Repaint]);
-        // The placeholder is re-seeded so the daemon keeps running idle.
-        assert_eq!(s.order(), ["agent-1"]);
+        assert_eq!(s.order(), ["qoder-200"]);
         assert_eq!(s.resolved_state(), LightState::Green);
+
+        // Parent 200 also exits -> sessions become empty -> immediate daemon exit.
+        let exit_effects = s.prune_dead_parents(|_| false);
+        assert_eq!(
+            exit_effects,
+            vec![AppEffect::CloseWindow, AppEffect::ExitProcess]
+        );
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn placeholder_without_parent_pid_is_not_killed_by_monitor() {
+        let mut s = store();
+        assert!(s.prune_dead_parents(|_| false).is_empty());
+        assert_eq!(s.order(), ["agent-1"]);
     }
 
     #[test]

@@ -53,6 +53,9 @@ pub struct SessionEntry {
     pub label: String,
     /// Agent that owns the session (e.g. `"OpenCode"`), when reported.
     pub source: Option<String>,
+    /// OS process ID of the owning agent or shell; daemon auto-drops the
+    /// session once this process exits.
+    pub parent_pid: Option<u32>,
     pub state: LightState,
     pub message: Option<String>,
     pub last_updated: Instant,
@@ -77,6 +80,7 @@ impl SessionEntry {
             id,
             label: display_label,
             source,
+            parent_pid: None,
             state: initial_state.unwrap_or(LightState::Green),
             message: None,
             last_updated: Instant::now(),
@@ -97,6 +101,9 @@ pub struct IpcPayload {
     /// Agent name owning the session, e.g. `"Qoder"` or `"OpenCode"`.
     #[serde(default)]
     pub source: Option<String>,
+    /// Parent process ID of the agent or shell owning the session.
+    #[serde(default)]
+    pub parent_pid: Option<u32>,
     #[serde(default)]
     pub message: Option<String>,
     #[serde(default)]
@@ -116,12 +123,14 @@ pub enum IpcCommand {
         state: LightState,
         label: Option<String>,
         source: Option<String>,
+        parent_pid: Option<u32>,
         message: Option<String>,
     },
     SessionOn {
         session_id: String,
         label: Option<String>,
         source: Option<String>,
+        parent_pid: Option<u32>,
         initial_state: Option<LightState>,
     },
     SessionOff {

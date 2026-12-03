@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::session::{AppEffect, SessionStore, SESSION_TTL};
 use crate::config::{self, AppConfig, WindowPlacement};
+use crate::process::is_process_alive;
 use crate::types::{IpcCommand, LightState};
 
 /// Capsule width in design points at `scale == 1.0`.
@@ -43,12 +44,23 @@ pub struct TrafficStatusApp {
 
 impl TrafficStatusApp {
     pub fn new(
-        _cc: &eframe::CreationContext<'_>,
+        cc: &eframe::CreationContext<'_>,
         rx: Receiver<IpcCommand>,
         config: AppConfig,
     ) -> Self {
         let config = config.sanitized();
         let passthrough = config.ghost;
+
+        // Wake the UI loop every 2s so dead parent PIDs are detected promptly
+        // even while the bulb is steady green and idle.
+        let repaint_ctx = cc.egui_ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("parent-monitor".to_string())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(2));
+                repaint_ctx.request_repaint();
+            });
+
         Self {
             rx,
             store: SessionStore::with_default_session(),
@@ -65,23 +77,28 @@ impl TrafficStatusApp {
         }
     }
 
+    fn apply_effects(&self, ctx: &egui::Context, effects: Vec<AppEffect>) {
+        for effect in effects {
+            match effect {
+                AppEffect::Repaint => ctx.request_repaint(),
+                AppEffect::Unminimize => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false))
+                }
+                AppEffect::FocusWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
+                AppEffect::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                AppEffect::ExitProcess => std::process::exit(0),
+            }
+        }
+    }
+
     fn process_ipc_events(&mut self, ctx: &egui::Context) {
         while let Ok(cmd) = self.rx.try_recv() {
             if let IpcCommand::UpdateConfig { scale, ghost } = cmd {
                 self.apply_config(scale, ghost);
                 continue;
             }
-            for effect in self.store.apply(cmd) {
-                match effect {
-                    AppEffect::Repaint => ctx.request_repaint(),
-                    AppEffect::Unminimize => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false))
-                    }
-                    AppEffect::FocusWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
-                    AppEffect::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                    AppEffect::ExitProcess => std::process::exit(0),
-                }
-            }
+            let effects = self.store.apply(cmd);
+            self.apply_effects(ctx, effects);
         }
     }
 
@@ -104,23 +121,16 @@ impl TrafficStatusApp {
         }
     }
 
-    /// Garbage-collect sessions that went quiet (closed terminal, crashed CLI).
+    /// Monitor owning parent processes (every 2s) and expire silent sessions.
     fn maintain_sessions(&mut self, ctx: &egui::Context) {
-        if self.last_prune.elapsed() < Duration::from_secs(5) {
+        if self.last_prune.elapsed() < Duration::from_secs(2) {
             return;
         }
         self.last_prune = Instant::now();
-        for effect in self.store.prune_stale(SESSION_TTL) {
-            match effect {
-                AppEffect::Repaint => ctx.request_repaint(),
-                AppEffect::Unminimize => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false))
-                }
-                AppEffect::FocusWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
-                AppEffect::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                AppEffect::ExitProcess => std::process::exit(0),
-            }
-        }
+        let dead_effects = self.store.prune_dead_parents(is_process_alive);
+        self.apply_effects(ctx, dead_effects);
+        let stale_effects = self.store.prune_stale(SESSION_TTL);
+        self.apply_effects(ctx, stale_effects);
     }
 
     fn widget_size(&self) -> Vec2 {

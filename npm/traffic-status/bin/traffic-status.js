@@ -63,6 +63,10 @@ function main() {
   const child = spawn(binaryPath, args, {
     stdio: "inherit",
     windowsHide: false,
+    env: {
+      ...process.env,
+      TRAFFIC_STATUS_LAUNCHER_PID: process.env.TRAFFIC_STATUS_LAUNCHER_PID || String(process.pid),
+    },
   });
 
   child.on("error", (err) => {

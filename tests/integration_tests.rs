@@ -429,3 +429,50 @@ async fn test_server_survives_1000_malformed_requests() {
 
     server_handle.abort();
 }
+
+#[test]
+fn test_parent_pid_termination_removes_session_and_exits() {
+    use traffic_status::app::session::{AppEffect, SessionStore};
+    use traffic_status::process::is_process_alive;
+    use traffic_status::types::IpcCommand;
+
+    // Spawn a real child process that exits when killed, simulating an IDE/terminal closing.
+    #[cfg(target_os = "windows")]
+    let mut child = std::process::Command::new("cmd")
+        .args(["/C", "ping -n 30 127.0.0.1 >nul"])
+        .spawn()
+        .expect("failed to spawn helper child process");
+    #[cfg(not(target_os = "windows"))]
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("failed to spawn helper child process");
+
+    let pid = child.id();
+    assert!(is_process_alive(pid), "newly spawned child should be alive");
+
+    let mut store = SessionStore::with_default_session();
+    store.apply(IpcCommand::SessionOn {
+        session_id: format!("opencode-{pid}"),
+        label: Some("OpenCode".to_string()),
+        source: Some("OpenCode".to_string()),
+        parent_pid: Some(pid),
+        initial_state: Some(LightState::Green),
+    });
+
+    assert!(store.prune_dead_parents(is_process_alive).is_empty());
+
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        !is_process_alive(pid),
+        "killed child process must report not alive"
+    );
+
+    let effects = store.prune_dead_parents(is_process_alive);
+    assert_eq!(
+        effects,
+        vec![AppEffect::CloseWindow, AppEffect::ExitProcess]
+    );
+    assert!(store.is_empty());
+}

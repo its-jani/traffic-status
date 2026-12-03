@@ -8,8 +8,12 @@ The desktop floating traffic light runs silently in the background and switches 
 
 The user NEVER needs to run manual color commands. State changes happen automatically via silent background IPC over `http://127.0.0.1:8765`.
 
+### Strict Opt-In & Lifecycle
+- Background `POST /state` updates **NEVER** auto-launch the daemon if `http://127.0.0.1:8765` is unreachable; fail silently in `<10ms` with zero side effects.
+- The widget **ONLY** starts when the user explicitly runs `/traffic on` (or `traffic-status on`) in this session, and auto-closes when the owning `parent_pid` exits.
+
 ### Concurrent agent sessions
-Several agents can run at once (for example Qoder and OpenCode in separate terminals). Every terminal registers its own session id — the CLI derives it from the workspace path, and `TRAFFIC_STATUS_SESSION` (or `--session <ID>`) overrides it. The widget always shows the most severe state across all sessions: **Red > Yellow > Green**. A session that goes quiet for 20 minutes, or reports `off`, is dropped automatically so the light never gets stuck.
+Several agents can run at once (for example Qoder and OpenCode in separate terminals). Every terminal registers its own session id — the CLI derives it from the workspace path, binds `parent_pid`, and `TRAFFIC_STATUS_SESSION` (or `--session <ID>`) overrides it. The widget always shows the most severe state across all sessions: **Red > Yellow > Green**. A session whose parent process exits, goes quiet for 20 minutes, or reports `off` is dropped automatically so the light never gets stuck.
 
 ### Usage:
 - **/traffic on** (or **/traffic**):

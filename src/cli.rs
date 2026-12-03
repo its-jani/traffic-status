@@ -8,6 +8,7 @@ use crate::installer::{
     get_home_dir, get_stable_bin_path, install_global, install_project, run_doctor,
     uninstall_global, uninstall_project,
 };
+use crate::process::detect_parent_pid;
 
 const DEFAULT_PORT: u16 = 8765;
 
@@ -178,6 +179,7 @@ fn print_help() {
     println!("  --scale <N>                              Widget scale multiplier (default 1.0)");
     println!("  --ghost                                  Start with clicks passing through");
     println!("  --session <ID>                           Explicit session id (defaults to workspace hash)");
+    println!("  --parent-pid <PID>                       Owning agent/shell PID for auto-exit monitoring");
     println!("  --dry-run                                Preview changes without modifying files");
     println!(
         "  --force, -f                              Overwrite files even if marker is missing"
@@ -287,6 +289,27 @@ pub fn resolve_session_id(args: &[String]) -> String {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let path = cwd.to_string_lossy().to_lowercase();
     format!("cli-{:08x}", fnv1a(path.as_bytes()))
+}
+
+/// Resolve the owning agent or shell PID to bind this session to.
+///
+/// Precedence: `TRAFFIC_STATUS_PARENT_PID` > `--parent-pid <PID>` >
+/// OS process-tree inspection via [`detect_parent_pid`].
+pub fn resolve_parent_pid(args: &[String]) -> Option<u32> {
+    if let Ok(raw) = std::env::var("TRAFFIC_STATUS_PARENT_PID") {
+        if let Ok(pid) = raw.trim().parse::<u32>() {
+            if pid > 0 {
+                return Some(pid);
+            }
+        }
+    }
+    if let Some(pid) = flag_value(args, "--parent-pid")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&pid| pid > 0)
+    {
+        return Some(pid);
+    }
+    detect_parent_pid().filter(|&pid| pid > 0)
 }
 
 fn sanitize_session_id(raw: &str) -> Option<String> {
@@ -494,48 +517,83 @@ pub fn send_config_update(scale: Option<f32>, ghost: Option<bool>) {
 pub fn send_quick_command(action: &str, msg: &str, args: &[String]) -> bool {
     let port = get_configured_port();
     let session_id = resolve_session_id(args);
-    let (endpoint, payload) = match action {
+    let parent_pid = resolve_parent_pid(args);
+    let parent_pid_field = parent_pid
+        .map(|pid| format!(r#","parent_pid":{pid}"#))
+        .unwrap_or_default();
+
+    match action {
         "on" => {
             let label = if msg.is_empty() { "CLI-Session" } else { msg };
-            (
-                "/session/on",
-                format!(
-                    r#"{{"session_id":"{}","label":"{}","source":"{}","state":"green"}}"#,
-                    session_id,
-                    json_escape(label),
-                    json_escape(label)
-                ),
-            )
+            let payload = format!(
+                r#"{{"session_id":"{}","label":"{}","source":"{}","state":"green"{}}}"#,
+                session_id,
+                json_escape(label),
+                json_escape(label),
+                parent_pid_field
+            );
+            if !ensure_daemon_running() {
+                eprintln!("⚠️ Unable to start or reach Traffic Status daemon on port {port}.");
+                return false;
+            }
+            if post_json(port, "/session/on", &payload) {
+                println!("✨ Traffic Status [on] updated successfully.");
+                true
+            } else {
+                eprintln!("⚠️ Daemon did not accept the [on] update.");
+                false
+            }
         }
-        "off" => (
-            "/session/off",
-            format!(r#"{{"session_id":"{session_id}"}}"#),
-        ),
-        "clear" => ("/clear", "{}".to_string()),
-        "green" | "yellow" | "red" => (
-            "/state",
-            format!(
-                r#"{{"session_id":"{}","state":"{}","message":"{}"}}"#,
+        "off" => {
+            let payload = format!(r#"{{"session_id":"{session_id}"}}"#);
+            post_json_quiet(port, "/session/off", &payload, Duration::from_millis(50))
+        }
+        "clear" => post_json_quiet(port, "/clear", "{}", Duration::from_millis(50)),
+        "green" | "yellow" | "red" => {
+            // Background state updates MUST NEVER spawn the daemon and must fail
+            // silently in <10ms if 127.0.0.1:PORT is unreachable.
+            let payload = format!(
+                r#"{{"session_id":"{}","state":"{}","message":"{}"{}}}"#,
                 session_id,
                 action,
-                json_escape(msg)
-            ),
-        ),
-        _ => return false,
+                json_escape(msg),
+                parent_pid_field
+            );
+            post_json_quiet(port, "/state", &payload, Duration::from_millis(8))
+        }
+        _ => false,
+    }
+}
+
+fn format_post_request(port: u16, endpoint: &str, payload: &str) -> String {
+    format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        endpoint,
+        port,
+        payload.len(),
+        payload
+    )
+}
+
+fn post_json_quiet(port: u16, endpoint: &str, payload: &str, timeout: Duration) -> bool {
+    let addr = socket_addr(port);
+    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(s) => s,
+        Err(_) => return false,
     };
 
-    if !ensure_daemon_running() {
-        eprintln!("⚠️ Unable to start or reach Traffic Status daemon on port {port}.");
+    let io_timeout = timeout.max(Duration::from_millis(50));
+    let _ = stream.set_read_timeout(Some(io_timeout));
+    let _ = stream.set_write_timeout(Some(io_timeout));
+    let req = format_post_request(port, endpoint, payload);
+
+    if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
 
-    if post_json(port, endpoint, &payload) {
-        println!("✨ Traffic Status [{action}] updated successfully.");
-        true
-    } else {
-        eprintln!("⚠️ Daemon did not accept the [{action}] update.");
-        false
-    }
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response);
+    String::from_utf8_lossy(&response).contains("HTTP/1.1 200")
 }
 
 fn post_json(port: u16, endpoint: &str, payload: &str) -> bool {
@@ -549,13 +607,7 @@ fn post_json(port: u16, endpoint: &str, payload: &str) -> bool {
     };
 
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
-    let req = format!(
-        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        endpoint,
-        port,
-        payload.len(),
-        payload
-    );
+    let req = format_post_request(port, endpoint, payload);
 
     if let Err(e) = stream.write_all(req.as_bytes()) {
         eprintln!("❌ Failed to send command: {e}");

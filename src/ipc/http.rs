@@ -178,6 +178,7 @@ pub fn decide(head: &RequestHead<'_>, raw: &str) -> HttpOutcome {
             state: None,
             label: None,
             source: None,
+            parent_pid: None,
             message: None,
             action: None,
             scale: None,
@@ -223,6 +224,7 @@ fn dispatch(path: &str, payload: IpcPayload) -> HttpOutcome {
         }
     } else if path == "/session/on" || path == "/on" || action == "on" {
         let initial_state = payload.state.as_deref().and_then(LightState::parse_str);
+        let parent_pid = payload.parent_pid.filter(|&pid| pid > 0);
         let body = format!(
             r#"{{"status":"ok","session_id":"{}","action":"on"}}"#,
             session_id
@@ -232,6 +234,7 @@ fn dispatch(path: &str, payload: IpcPayload) -> HttpOutcome {
                 session_id,
                 label: payload.label,
                 source: payload.source,
+                parent_pid,
                 initial_state,
             },
             status: "200 OK",
@@ -260,6 +263,7 @@ fn dispatch(path: &str, payload: IpcPayload) -> HttpOutcome {
             .as_deref()
             .and_then(LightState::parse_str)
             .unwrap_or(LightState::Green);
+        let parent_pid = payload.parent_pid.filter(|&pid| pid > 0);
         let body = format!(
             r#"{{"status":"ok","session_id":"{}","state":"{}"}}"#,
             session_id,
@@ -271,6 +275,7 @@ fn dispatch(path: &str, payload: IpcPayload) -> HttpOutcome {
                 state,
                 label: payload.label,
                 source: payload.source,
+                parent_pid,
                 message: payload.message,
             },
             status: "200 OK",
@@ -288,6 +293,7 @@ pub fn decide_raw(text: &str) -> Option<IpcCommand> {
             .or(payload.id.clone())
             .unwrap_or_else(|| "default".to_string());
         let action = payload.action.clone().unwrap_or_default().to_lowercase();
+        let parent_pid = payload.parent_pid.filter(|&pid| pid > 0);
 
         if action == "off" || action == "remove" {
             Some(IpcCommand::SessionOff { session_id })
@@ -297,6 +303,7 @@ pub fn decide_raw(text: &str) -> Option<IpcCommand> {
                 session_id,
                 label: payload.label,
                 source: payload.source,
+                parent_pid,
                 initial_state,
             })
         } else if action == "clear" {
@@ -317,6 +324,7 @@ pub fn decide_raw(text: &str) -> Option<IpcCommand> {
                 state,
                 label: payload.label,
                 source: payload.source,
+                parent_pid,
                 message: payload.message,
             })
         }
@@ -339,6 +347,7 @@ pub fn decide_raw(text: &str) -> Option<IpcCommand> {
                 state,
                 label: None,
                 source: None,
+                parent_pid: None,
                 message: None,
             })
         }
@@ -486,22 +495,36 @@ mod tests {
 
     #[test]
     fn state_defaults_to_default_session_and_carries_source() {
-        let raw = "POST /state HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\r\n{\"state\":\"yellow\",\"source\":\"Qoder\"}";
+        let raw = "POST /state HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\r\n{\"state\":\"yellow\",\"source\":\"Qoder\",\"parent_pid\":4242}";
         match decide(&head(raw), raw) {
             HttpOutcome::Dispatch { command, .. } => match command {
                 IpcCommand::SetState {
                     session_id,
                     state,
                     source,
+                    parent_pid,
                     ..
                 } => {
                     assert_eq!(session_id, "default");
                     assert_eq!(state, LightState::Yellow);
                     assert_eq!(source.as_deref(), Some("Qoder"));
+                    assert_eq!(parent_pid, Some(4242));
                 }
                 _ => panic!("expected a state update"),
             },
             _ => panic!("expected dispatch"),
+        }
+
+        // Zero PID must be sanitized to None so invalid process IDs cannot persist.
+        let raw_zero = "POST /session/on HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\r\n{\"session_id\":\"s1\",\"parent_pid\":0}";
+        match decide(&head(raw_zero), raw_zero) {
+            HttpOutcome::Dispatch {
+                command: IpcCommand::SessionOn { parent_pid, .. },
+                ..
+            } => {
+                assert_eq!(parent_pid, None);
+            }
+            _ => panic!("expected session on dispatch"),
         }
     }
 

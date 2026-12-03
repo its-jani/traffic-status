@@ -7,12 +7,13 @@ description: Zero-friction floating desktop traffic status widget for AI coding 
 
 Controls the lightweight, native floating desktop traffic light for AI coding agents (Claude Code, Qoder, Codex, OpenCode, Antigravity).
 
-## Automated Silent Protocol:
-The user should NEVER be prompted to run color commands manually.
-- All state transitions MUST occur silently in the background via direct asynchronous loopback HTTP POST to `http://127.0.0.1:8765/state`:
-  - 🟢 **Ready / Finished**: `{"session_id":"cli-session","state":"green","message":"Ready"}`
-  - 🟡 **Thinking / Tool Invocation**: `{"session_id":"cli-session","state":"yellow","message":"Working..."}`
-  - 🔴 **Asking Question / Approval / User Prompt / Error**: `{"session_id":"cli-session","state":"red","message":"Waiting for user input / answer"}` (When calling `ask_question`, requesting permission, or waiting for any user choice or answer, transition to RED immediately)
+## Strict Opt-In & Automated Silent Protocol:
+The user should NEVER be prompted to run color commands manually, and the widget MUST ONLY start when the user explicitly runs `/traffic on` (or `traffic-status on`) in this session.
+- **Never Auto-Spawn on `/state`**: Background `POST /state` updates (`http://127.0.0.1:8765/state`) MUST NEVER launch the `traffic-status` daemon if it is not running. If `127.0.0.1:8765` is unreachable, fail silently in `<10ms` with zero side effects.
+- **Process-Bound Lifecycle**: Always pass `session_id`, `source`, and `parent_pid` (the owning agent/shell PID) when registering or updating a session:
+  - 🟢 **Ready / Finished**: `{"session_id":"cli-session","parent_pid":12345,"state":"green","message":"Ready"}`
+  - 🟡 **Thinking / Tool Invocation**: `{"session_id":"cli-session","parent_pid":12345,"state":"yellow","message":"Working..."}`
+  - 🔴 **Asking Question / Approval / User Prompt / Error**: `{"session_id":"cli-session","parent_pid":12345,"state":"red","message":"Waiting for user input / answer"}` (When calling `ask_question`, requesting permission, or waiting for any user choice or answer, transition to RED immediately)
 - When using command-line tools, invoke the native binary directly without subshells or piping:
   - `& "$env:LOCALAPPDATA\traffic-status\bin\traffic-status.exe" on [LABEL]`
   - `& "$env:LOCALAPPDATA\traffic-status\bin\traffic-status.exe" off`
