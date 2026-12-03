@@ -98,6 +98,7 @@ pub struct AppConfig {
     pub window: WindowPlacement,
     pub scale: f32,
     pub ghost: bool,
+    pub compact: bool,
 }
 
 impl Default for AppConfig {
@@ -106,6 +107,7 @@ impl Default for AppConfig {
             window: WindowPlacement::default(),
             scale: DEFAULT_SCALE,
             ghost: false,
+            compact: false,
         }
     }
 }
@@ -197,6 +199,7 @@ mod tests {
             window: WindowPlacement::from_pos(1420.5, 36.0),
             scale: 0.75,
             ghost: true,
+            compact: true,
         };
 
         config.save_to(&path).unwrap();
@@ -224,6 +227,7 @@ mod tests {
         assert_eq!(loaded.window.as_pos(), None);
         assert_eq!(loaded.scale, DEFAULT_SCALE);
         assert!(!loaded.ghost);
+        assert!(!loaded.compact);
     }
 
     #[test]

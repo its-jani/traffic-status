@@ -55,10 +55,11 @@ fn main() -> eframe::Result<()> {
         .expect("Failed to spawn IPC thread");
 
     // Eframe window options: Authentic vertical floating widget at top-right corner
-    // Outer dimensions: 104x280px (at scale 1.0) to accommodate 72px aperture lamps and 3D hoods
+    // Outer dimensions: 104x280px (full) or 104x116px (compact) at scale 1.0
     let config = AppConfig::load();
     let scale = config.scale;
-    let window_size = [104.0 * scale, 280.0 * scale];
+    let base_height = if config.compact { 116.0 } else { 280.0 };
+    let window_size = [104.0 * scale, base_height * scale];
     let initial_pos = match config.window.as_pos() {
         // Restore the dragged position, but never spawn off-screen after a
         // secondary monitor was disconnected.
@@ -76,7 +77,7 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(window_size)
-            .with_min_inner_size([90.0 * scale, 200.0 * scale])
+            .with_min_inner_size([80.0 * scale, 96.0 * scale])
             .with_position(initial_pos)
             .with_transparent(true)
             .with_decorations(false)
