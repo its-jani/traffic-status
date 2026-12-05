@@ -177,6 +177,99 @@
     </div>
   </section>
 
+  <!-- SESSION LIFECYCLE · a four-step hardware path with a live state trace. -->
+  <section class="act act--lifecycle" id="lifecycle" data-sc-act="flow" data-sc-drift="#0A0C10" aria-labelledby="lifecycle-title">
+    <div class="sc-wrap lifecycle">
+      <header class="lifecycle__head">
+        <h2 class="h2 lifecycle__title" id="lifecycle-title">A session has<br>a clean lifecycle.</h2>
+        <p class="sc-body">Opt in once, let each terminal report its own state, and leave cleanup to the process that owns it.</p>
+      </header>
+
+      <ol class="lifecycle__steps" aria-label="Four session lifecycle steps">
+        <li class="lifecycle__step" data-lifecycle-step="0" data-active="true">
+          <span class="lifecycle__node" aria-hidden="true">01</span>
+          <h3>Opt-in launch</h3>
+          <p>Run <code class="inline">/traffic on</code>. The local daemon starts at <code class="inline">127.0.0.1:8765</code> and binds this terminal to its <code class="inline">parent_pid</code>.</p>
+        </li>
+        <li class="lifecycle__step" data-lifecycle-step="1">
+          <span class="lifecycle__node" aria-hidden="true">02</span>
+          <h3>Silent hook telemetry</h3>
+          <p>OpenCode, Claude Code, Qoder, Codex and Gemini CLI send non-blocking HTTP state events. With the daemon off, they drop silently in under 10 ms.</p>
+        </li>
+        <li class="lifecycle__step" data-lifecycle-step="2">
+          <span class="lifecycle__node" aria-hidden="true">03</span>
+          <h3>Priority multiplexer</h3>
+          <p>Concurrent terminals keep separate sessions on the dynamic rail. The highest live severity always wins: <strong>Red &gt; Yellow &gt; Green.</strong></p>
+        </li>
+        <li class="lifecycle__step" data-lifecycle-step="3">
+          <span class="lifecycle__node" aria-hidden="true">04</span>
+          <h3>Automatic cleanup</h3>
+          <p>Click <code class="inline">×</code> or exit the terminal. The daemon drops a dead <code class="inline">parent_pid</code> (or a session after its 20-minute TTL) and exits when none remain.</p>
+        </li>
+      </ol>
+
+      <div class="lifecycle__preview" data-lifecycle-preview>
+        <div class="lifecycle__preview-head">
+          <h3>Run the state trace.</h3>
+          <p class="mark">two terminals · simulated signal</p>
+        </div>
+
+        <div class="lifecycle__controls" role="group" aria-label="Choose a simulated session state">
+          <button class="lifecycle__control" type="button" data-lifecycle-select="0" data-state="green" aria-pressed="true" aria-controls="lifecycle-trace">
+            <span>Idle</span><span class="lifecycle__control-state">Green</span>
+          </button>
+          <button class="lifecycle__control" type="button" data-lifecycle-select="1" data-state="yellow" aria-pressed="false" aria-controls="lifecycle-trace">
+            <span>Agent working</span><span class="lifecycle__control-state">Yellow</span>
+          </button>
+          <button class="lifecycle__control" type="button" data-lifecycle-select="2" data-state="red" aria-pressed="false" aria-controls="lifecycle-trace">
+            <span>Permission prompt</span><span class="lifecycle__control-state">Red</span>
+          </button>
+          <button class="lifecycle__control" type="button" data-lifecycle-select="3" data-state="off" aria-pressed="false" aria-controls="lifecycle-trace">
+            <span>Session closed</span><span class="lifecycle__control-state">Exit</span>
+          </button>
+        </div>
+
+        <div class="lifecycle__trace" id="lifecycle-trace" data-preview-state="green">
+          <div class="lifecycle__sessions" aria-label="Active terminal sessions">
+            <div class="lifecycle__session" data-session-row="a" data-state="green">
+              <span class="lifecycle__session-name">Terminal A · OpenCode</span>
+              <span class="lifecycle__session-state" data-session-state="a" data-state="green">Idle · Green</span>
+            </div>
+            <div class="lifecycle__session" data-session-row="b" data-state="green">
+              <span class="lifecycle__session-name">Terminal B · Claude Code</span>
+              <span class="lifecycle__session-state" data-session-state="b" data-state="green">Idle · Green</span>
+            </div>
+          </div>
+
+          <div class="lifecycle__wire">
+            <span class="mark">HTTP · loopback</span>
+            <span class="lifecycle__wire-line" aria-hidden="true"><i></i></span>
+            <code>127.0.0.1:8765</code>
+          </div>
+
+          <div class="lifecycle__mux">
+            <span class="mark">Priority multiplexer</span>
+            <strong>Red &gt; Yellow &gt; Green</strong>
+            <span>Highest live state</span>
+          </div>
+
+          <div class="lifecycle__resolution">
+            <div class="lifecycle__hardware" data-output-state="green" role="img" aria-label="Resolved traffic light: green">
+              <span data-output-lamp="red"></span>
+              <span data-output-lamp="yellow"></span>
+              <span data-output-lamp="green"></span>
+            </div>
+            <div class="lifecycle__result">
+              <span class="mark">Resolved output</span>
+              <output class="lifecycle__resolved" data-resolved-state data-state="green" aria-live="polite">GREEN</output>
+              <span class="lifecycle__result-note" data-result-note>Both sessions are ready.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- 5 · RANGE · pan. The hooks travel sideways. -->
   <section class="act act--agents" data-sc-act="pan" data-sc-span="2.2" data-sc-drift="#0A0C10">
     <div data-sc-stage class="pan">
@@ -380,6 +473,93 @@
   });
 
   sync();
+})();
+</script>
+<script>
+(function () {
+  var preview = document.querySelector('[data-lifecycle-preview]');
+  if (!preview) return;
+
+  var steps = [
+    {
+      state: 'green',
+      a: 'Idle · Green',
+      aState: 'green',
+      b: 'Idle · Green',
+      bState: 'green',
+      resolved: 'GREEN',
+      note: 'Both sessions are ready.'
+    },
+    {
+      state: 'yellow',
+      a: 'Working · Yellow',
+      aState: 'yellow',
+      b: 'Idle · Green',
+      bState: 'green',
+      resolved: 'YELLOW',
+      note: 'Terminal A outranks Terminal B.'
+    },
+    {
+      state: 'red',
+      a: 'Permission · Red',
+      aState: 'red',
+      b: 'Working · Yellow',
+      bState: 'yellow',
+      resolved: 'RED',
+      note: 'Terminal A outranks Terminal B.'
+    },
+    {
+      state: 'off',
+      a: 'Closed · removed',
+      aState: 'off',
+      b: 'Working · Yellow',
+      bState: 'yellow',
+      resolved: 'YELLOW',
+      note: 'Terminal B remains after A exits.'
+    }
+  ];
+
+  var controls = preview.querySelectorAll('[data-lifecycle-select]');
+  var lifecycleSteps = document.querySelectorAll('[data-lifecycle-step]');
+  var trace = preview.querySelector('#lifecycle-trace');
+  var sessionA = preview.querySelector('[data-session-row="a"]');
+  var sessionB = preview.querySelector('[data-session-row="b"]');
+  var stateA = preview.querySelector('[data-session-state="a"]');
+  var stateB = preview.querySelector('[data-session-state="b"]');
+  var hardware = preview.querySelector('[data-output-state]');
+  var resolved = preview.querySelector('[data-resolved-state]');
+  var note = preview.querySelector('[data-result-note]');
+
+  function showStep(index) {
+    var step = steps[index];
+    if (!step) return;
+
+    controls.forEach(function (control, controlIndex) {
+      control.setAttribute('aria-pressed', controlIndex === index ? 'true' : 'false');
+    });
+    lifecycleSteps.forEach(function (item, itemIndex) {
+      item.setAttribute('data-active', itemIndex === index ? 'true' : 'false');
+    });
+
+    trace.setAttribute('data-preview-state', step.state);
+    sessionA.setAttribute('data-state', step.aState);
+    sessionB.setAttribute('data-state', step.bState);
+    stateA.setAttribute('data-state', step.aState);
+    stateB.setAttribute('data-state', step.bState);
+    stateA.textContent = step.a;
+    stateB.textContent = step.b;
+    hardware.setAttribute('data-output-state', step.resolved.toLowerCase());
+    hardware.setAttribute('aria-label', 'Resolved traffic light: ' + step.resolved.toLowerCase());
+    resolved.setAttribute('data-state', step.resolved.toLowerCase());
+    resolved.textContent = step.resolved;
+    note.textContent = step.note;
+  }
+
+  controls.forEach(function (control) {
+    control.addEventListener('click', function () {
+      showStep(Number(control.getAttribute('data-lifecycle-select')));
+    });
+  });
 })();
 </script>
 <script src="audit.js"></script>
