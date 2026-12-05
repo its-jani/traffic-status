@@ -162,6 +162,94 @@ fn test_full_project_install_and_uninstall_lifecycle() {
 }
 
 #[test]
+fn test_opencode_plugin_contract_and_fail_silent_event() {
+    use std::process::Command;
+
+    let dir = tempdir().unwrap();
+    traffic_status::installer::install_project(dir.path(), false, true);
+
+    let plugin_path = dir
+        .path()
+        .join(".opencode")
+        .join("plugins")
+        .join("traffic-status.js");
+    let node_modules = dir
+        .path()
+        .join("node_modules")
+        .join("@opencode-ai")
+        .join("plugin");
+    fs::create_dir_all(&node_modules).unwrap();
+    fs::write(dir.path().join("package.json"), r#"{"type":"module"}"#).unwrap();
+    fs::write(
+        node_modules.join("package.json"),
+        r#"{"type":"module","exports":"./index.js"}"#,
+    )
+    .unwrap();
+    fs::write(
+        node_modules.join("index.js"),
+        r#"export const tool = Object.assign((definition) => definition, {
+  schema: {
+    enum: () => ({ describe: () => ({}) }),
+    string: () => ({ optional: () => ({ describe: () => ({}) }) }),
+  },
+});"#,
+    )
+    .unwrap();
+
+    let node_script = r#"
+import { createConnection } from "node:net";
+import { pathToFileURL } from "node:url";
+
+const mod = await import(pathToFileURL(process.argv[1]));
+if (mod.default?.id !== "traffic-status") {
+  throw new Error("OpenCode plugin must export the traffic-status id");
+}
+if (typeof mod.default.setup !== "function") {
+  throw new Error("OpenCode plugin must export a setup function");
+}
+
+const hooks = await mod.default.setup({});
+if (typeof hooks?.event !== "function") {
+  throw new Error("OpenCode setup must return an event hook");
+}
+
+const portIsOpen = await new Promise((resolve) => {
+  const socket = createConnection({ host: "127.0.0.1", port: 8765 });
+  socket.setTimeout(100);
+  socket.once("connect", () => {
+    socket.destroy();
+    resolve(true);
+  });
+  socket.once("timeout", () => {
+    socket.destroy();
+    resolve(true);
+  });
+  socket.once("error", () => resolve(false));
+});
+
+if (portIsOpen) {
+  globalThis.fetch = async () => {
+    throw new TypeError("fetch failed: ECONNREFUSED");
+  };
+}
+
+await hooks.event({ event: { type: "session.busy" } });
+"#;
+
+    let output = Command::new("node")
+        .args(["--input-type=module", "--eval", node_script])
+        .arg(&plugin_path)
+        .output()
+        .expect("Node.js is required to verify the OpenCode plugin contract");
+
+    assert!(
+        output.status.success(),
+        "Node.js plugin contract test failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn test_global_install_and_uninstall_lifecycle() {
     let dir = tempdir().unwrap();
     let temp_home = dir.path().to_path_buf();

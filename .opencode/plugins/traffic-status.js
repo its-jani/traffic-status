@@ -62,7 +62,11 @@ async function ensureDaemonRunning() {
 async function sendTrafficPayload(endpoint, body, autoStart = false) {
   // Tag every payload with the agent name and OpenCode's PID so the daemon
   // auto-closes this session as soon as OpenCode or its terminal exits.
-  const payload = { source: "OpenCode", parent_pid: process.pid, ...body };
+  const payload = {
+    source: "opencode",
+    parent_pid: process.ppid || process.pid,
+    ...body,
+  };
   const controller = new AbortController();
   const timeoutMs = autoStart ? 1000 : STATE_TIMEOUT_MS;
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -167,65 +171,69 @@ export const TrafficStatusPlugin = async (_ctx) => {
       }),
     },
 
-    event: async ({ event }) => {
-      if (!isSessionActive || !event) return;
+    event: async (input) => {
+      try {
+        const event = input?.event;
+        if (!event || !event.type) return;
 
-      const evType = event.type || "";
-      const props = event.properties || {};
+        const props = event.properties || {};
+        if (props.sessionID) {
+          bindSession(props.sessionID);
+        }
 
-      if (props.sessionID) {
-        bindSession(props.sessionID);
-      }
-
-      // 1. Red transitions: Permission prompts, questions, input requests, errors
-      const isQuestionOrPromptEvent =
-        evType.includes("question") ||
-        evType.includes("prompt") ||
-        evType.includes("ask") ||
-        evType.startsWith("permission");
-
-      const isResolvedOrRepliedEvent =
-        evType.includes("replied") ||
-        evType.includes("reply") ||
-        evType.includes("answer") ||
-        evType.includes("grant") ||
-        evType.includes("allow") ||
-        evType.includes("dismiss") ||
-        evType.includes("resolve");
-
-      if (isQuestionOrPromptEvent) {
-        if (isResolvedOrRepliedEvent) {
-          isAwaitingInput = false;
+        const stateByEvent = {
+          "session.busy": "yellow",
+          "message.part.updated": "yellow",
+          "permission.updated": "red",
+          "session.error": "red",
+          "session.idle": "green",
+        };
+        const state = stateByEvent[event.type];
+        if (state) {
+          if (state === "yellow" || event.type === "session.idle" || event.type === "session.error") {
+            isAwaitingInput = false;
+          } else if (event.type === "permission.updated") {
+            isAwaitingInput = true;
+          }
           await sendTrafficPayload("/state", {
             session_id: activeSessionId,
-            state: "yellow",
-            message: "Response received, resuming... 🟡",
+            state,
           });
           return;
         }
 
-        isAwaitingInput = true;
-        await sendTrafficPayload("/state", {
-          session_id: activeSessionId,
-          state: "red",
-          message: "Waiting for user answer / input 🔴",
-        });
-        return;
-      }
+        if (!isSessionActive) return;
 
-      if (evType === "session.error") {
-        isAwaitingInput = false;
-        await sendTrafficPayload("/state", {
-          session_id: activeSessionId,
-          state: "red",
-          message: "Session encountered an error 🔴",
-        });
-        return;
-      }
+        const evType = event.type || "";
 
-      // 2. Idle transitions
-      if (evType === "session.idle") {
-        if (isAwaitingInput) {
+        // 1. Red transitions: Permission prompts, questions, input requests, errors
+        const isQuestionOrPromptEvent =
+          evType.includes("question") ||
+          evType.includes("prompt") ||
+          evType.includes("ask") ||
+          evType.startsWith("permission");
+
+        const isResolvedOrRepliedEvent =
+          evType.includes("replied") ||
+          evType.includes("reply") ||
+          evType.includes("answer") ||
+          evType.includes("grant") ||
+          evType.includes("allow") ||
+          evType.includes("dismiss") ||
+          evType.includes("resolve");
+
+        if (isQuestionOrPromptEvent) {
+          if (isResolvedOrRepliedEvent) {
+            isAwaitingInput = false;
+            await sendTrafficPayload("/state", {
+              session_id: activeSessionId,
+              state: "yellow",
+              message: "Response received, resuming... 🟡",
+            });
+            return;
+          }
+
+          isAwaitingInput = true;
           await sendTrafficPayload("/state", {
             session_id: activeSessionId,
             state: "red",
@@ -233,39 +241,63 @@ export const TrafficStatusPlugin = async (_ctx) => {
           });
           return;
         }
-        await sendTrafficPayload("/state", {
-          session_id: activeSessionId,
-          state: "green",
-          message: "Ready 🟢",
-        });
-        return;
-      }
 
-      // 3. Status changes (busy -> yellow, idle -> green or red if awaiting input)
-      if (evType === "session.status" && props.status) {
-        const statusType = props.status.type;
-        if (statusType === "busy") {
+        if (evType === "session.error") {
           isAwaitingInput = false;
           await sendTrafficPayload("/state", {
             session_id: activeSessionId,
-            state: "yellow",
-            message: "Working / Thinking... 🟡",
+            state: "red",
+            message: "Session encountered an error 🔴",
           });
-        } else if (statusType === "idle") {
+          return;
+        }
+
+        // 2. Idle transitions
+        if (evType === "session.idle") {
           if (isAwaitingInput) {
             await sendTrafficPayload("/state", {
               session_id: activeSessionId,
               state: "red",
               message: "Waiting for user answer / input 🔴",
             });
-          } else {
+            return;
+          }
+          await sendTrafficPayload("/state", {
+            session_id: activeSessionId,
+            state: "green",
+            message: "Ready 🟢",
+          });
+          return;
+        }
+
+        // 3. Status changes (busy -> yellow, idle -> green or red if awaiting input)
+        if (evType === "session.status" && props.status) {
+          const statusType = props.status.type;
+          if (statusType === "busy") {
+            isAwaitingInput = false;
             await sendTrafficPayload("/state", {
               session_id: activeSessionId,
-              state: "green",
-              message: "Ready 🟢",
+              state: "yellow",
+              message: "Working / Thinking... 🟡",
             });
+          } else if (statusType === "idle") {
+            if (isAwaitingInput) {
+              await sendTrafficPayload("/state", {
+                session_id: activeSessionId,
+                state: "red",
+                message: "Waiting for user answer / input 🔴",
+              });
+            } else {
+              await sendTrafficPayload("/state", {
+                session_id: activeSessionId,
+                state: "green",
+                message: "Ready 🟢",
+              });
+            }
           }
         }
+      } catch {
+        // Never allow unhandled errors to bubble into OpenCode's server runtime.
       }
     },
 
@@ -422,4 +454,9 @@ export const TrafficStatusPlugin = async (_ctx) => {
   };
 };
 
-export default TrafficStatusPlugin;
+export default {
+  id: "traffic-status",
+  async setup(ctx) {
+    return TrafficStatusPlugin(ctx);
+  },
+};
