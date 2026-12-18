@@ -44,6 +44,13 @@ pub fn detect_parent_pid() -> Option<u32> {
     }
 }
 
+fn is_transient_wrapper(name: &str) -> bool {
+    matches!(
+        name.trim_end_matches(".exe"),
+        "cmd" | "powershell" | "pwsh" | "conhost"
+    )
+}
+
 fn is_shell_exe(name: &str) -> bool {
     matches!(
         name.trim_end_matches(".exe"),
@@ -126,6 +133,14 @@ pub fn choose_owning_parent(
     if slice.is_empty() {
         return Some(chain[0].0);
     }
+
+    // Skip transient Windows shell/conhost wrappers so the session binds to
+    // the persistent terminal/IDE host above them.
+    let mut skip = 0;
+    while skip + 1 < slice.len() && is_transient_wrapper(&slice[skip].1) {
+        skip += 1;
+    }
+    let slice = &slice[skip..];
 
     // If the immediate ancestor(s) are shells spawned to run a command by an
     // AI agent/runtime within 3 hops, bind to the agent instead of the ephemeral shell.
@@ -263,11 +278,26 @@ mod tests {
     }
 
     #[test]
-    fn choose_owning_parent_prefers_interactive_shell() {
+    fn choose_owning_parent_skips_shell_wrappers_to_terminal_host() {
         let mut table = HashMap::new();
         table.insert(100, (1, "WindowsTerminal.exe".into()));
-        table.insert(200, (100, "pwsh.exe".into()));
-        table.insert(300, (200, "traffic-status.exe".into()));
+        table.insert(150, (100, "conhost.exe".into()));
+        table.insert(200, (150, "pwsh.exe".into()));
+        table.insert(250, (200, "cmd.exe".into()));
+        table.insert(275, (250, "powershell.exe".into()));
+        table.insert(300, (275, "traffic-status.exe".into()));
+
+        assert_eq!(choose_owning_parent(300, None, &table), Some(100));
+    }
+
+    #[test]
+    fn choose_owning_parent_binds_to_agent_above_shell_wrapper() {
+        let mut table = HashMap::new();
+        table.insert(100, (1, "Code.exe".into()));
+        table.insert(150, (100, "pwsh.exe".into()));
+        table.insert(200, (150, "opencode.exe".into()));
+        table.insert(250, (200, "pwsh.exe".into()));
+        table.insert(300, (250, "traffic-status.exe".into()));
 
         assert_eq!(choose_owning_parent(300, None, &table), Some(200));
     }
@@ -294,6 +324,6 @@ mod tests {
         table.insert(400, (350, "node.exe".into()));
         table.insert(500, (400, "traffic-status.exe".into()));
 
-        assert_eq!(choose_owning_parent(500, Some(400), &table), Some(200));
+        assert_eq!(choose_owning_parent(500, Some(400), &table), Some(100));
     }
 }

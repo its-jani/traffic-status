@@ -178,7 +178,9 @@ fn print_help() {
     println!("\nFLAGS:");
     println!("  --scale <N>                              Widget scale multiplier (default 1.0)");
     println!("  --ghost                                  Start with clicks passing through");
-    println!("  --session <ID>                           Explicit session id (defaults to workspace hash)");
+    println!(
+        "  --session <ID>                           Explicit session id (alias: --session-id)"
+    );
     println!("  --parent-pid <PID>                       Owning agent/shell PID for auto-exit monitoring");
     println!("  --dry-run                                Preview changes without modifying files");
     println!(
@@ -273,17 +275,22 @@ fn flag_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 
 /// Unique, stable identifier for this terminal/workspace session.
 ///
-/// Precedence: `TRAFFIC_STATUS_SESSION` > `--session ID` >
+/// Precedence: `TRAFFIC_STATUS_SESSION` > `--session ID` / `--session-id ID` >
 /// `cli-<fnv1a(workspace path)>`, so concurrent agents in different projects
 /// never overwrite each other's light.
 pub fn resolve_session_id(args: &[String]) -> String {
-    if let Ok(id) = std::env::var("TRAFFIC_STATUS_SESSION") {
-        if let Some(clean) = sanitize_session_id(&id) {
+    let env_session = std::env::var("TRAFFIC_STATUS_SESSION").ok();
+    resolve_session_id_with_env(args, env_session.as_deref())
+}
+
+fn resolve_session_id_with_env(args: &[String], env_session: Option<&str>) -> String {
+    if let Some(clean) = env_session.and_then(sanitize_session_id) {
+        return clean;
+    }
+    for flag in ["--session", "--session-id"] {
+        if let Some(clean) = flag_value(args, flag).and_then(sanitize_session_id) {
             return clean;
         }
-    }
-    if let Some(clean) = flag_value(args, "--session").and_then(sanitize_session_id) {
-        return clean;
     }
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -296,20 +303,21 @@ pub fn resolve_session_id(args: &[String]) -> String {
 /// Precedence: `TRAFFIC_STATUS_PARENT_PID` > `--parent-pid <PID>` >
 /// OS process-tree inspection via [`detect_parent_pid`].
 pub fn resolve_parent_pid(args: &[String]) -> Option<u32> {
-    if let Ok(raw) = std::env::var("TRAFFIC_STATUS_PARENT_PID") {
-        if let Ok(pid) = raw.trim().parse::<u32>() {
-            if pid > 0 {
-                return Some(pid);
-            }
-        }
-    }
-    if let Some(pid) = flag_value(args, "--parent-pid")
-        .and_then(|v| v.trim().parse::<u32>().ok())
+    let env_parent = std::env::var("TRAFFIC_STATUS_PARENT_PID").ok();
+    explicit_parent_pid(args, env_parent.as_deref())
+        .or_else(|| detect_parent_pid().filter(|&pid| pid > 0))
+}
+
+fn explicit_parent_pid(args: &[String], env_parent: Option<&str>) -> Option<u32> {
+    if let Some(pid) = env_parent
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
         .filter(|&pid| pid > 0)
     {
         return Some(pid);
     }
-    detect_parent_pid().filter(|&pid| pid > 0)
+    flag_value(args, "--parent-pid")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&pid| pid > 0)
 }
 
 fn sanitize_session_id(raw: &str) -> Option<String> {
@@ -617,4 +625,40 @@ fn post_json(port: u16, endpoint: &str, payload: &str) -> bool {
     let mut response = Vec::new();
     let _ = stream.read_to_end(&mut response);
     String::from_utf8_lossy(&response).contains("HTTP/1.1 200")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn resolve_session_id_supports_session_id_flag() {
+        let args = parse_args(&[
+            "traffic-status",
+            "on",
+            "OpenCode",
+            "--session-id",
+            "opencode-42-abc12345",
+        ]);
+        assert_eq!(
+            resolve_session_id_with_env(&args, None),
+            "opencode-42-abc12345"
+        );
+        assert_eq!(
+            resolve_session_id_with_env(&args, Some("env-session")),
+            "env-session"
+        );
+    }
+
+    #[test]
+    fn resolve_parent_pid_accepts_parent_pid_flag() {
+        let args = parse_args(&["traffic-status", "on", "OpenCode", "--parent-pid", "4242"]);
+        assert_eq!(explicit_parent_pid(&args, None), Some(4242));
+        assert_eq!(explicit_parent_pid(&args, Some("99")), Some(99));
+        assert_eq!(explicit_parent_pid(&args, Some("0")), Some(4242));
+    }
 }

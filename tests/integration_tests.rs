@@ -196,9 +196,23 @@ fn test_opencode_plugin_contract_and_fail_silent_event() {
     )
     .unwrap();
 
+    let plugin_src = fs::read_to_string(&plugin_path).unwrap();
+    assert!(plugin_src.contains("\"--parent-pid\""));
+    assert!(plugin_src.contains("\"--session-id\""));
+    assert!(plugin_src.contains("detached: true"));
+    assert!(plugin_src.contains("stdio: \"ignore\""));
+
     let node_script = r#"
-import { createConnection } from "node:net";
 import { pathToFileURL } from "node:url";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const isolated = fs.mkdtempSync(path.join(os.tmpdir(), "traffic-contract-"));
+process.env.LOCALAPPDATA = isolated;
+process.env.USERPROFILE = isolated;
+process.env.HOME = isolated;
+process.env.PATH = isolated;
 
 const mod = await import(pathToFileURL(process.argv[1]));
 if (mod.default?.id !== "traffic-status") {
@@ -212,27 +226,66 @@ const hooks = await mod.default.setup({});
 if (typeof hooks?.event !== "function") {
   throw new Error("OpenCode setup must return an event hook");
 }
-
-const portIsOpen = await new Promise((resolve) => {
-  const socket = createConnection({ host: "127.0.0.1", port: 8765 });
-  socket.setTimeout(100);
-  socket.once("connect", () => {
-    socket.destroy();
-    resolve(true);
-  });
-  socket.once("timeout", () => {
-    socket.destroy();
-    resolve(true);
-  });
-  socket.once("error", () => resolve(false));
-});
-
-if (portIsOpen) {
-  globalThis.fetch = async () => {
-    throw new TypeError("fetch failed: ECONNREFUSED");
-  };
+if (typeof hooks["command.execute.before"] !== "function") {
+  throw new Error("OpenCode setup must return a command hook");
 }
 
+const requests = [];
+globalThis.fetch = async (url, init) => {
+  requests.push({ url: String(url), body: JSON.parse(init.body) });
+  return { ok: true };
+};
+
+let start = performance.now();
+await hooks["command.execute.before"]({
+  command: "traffic",
+  sessionID: "ses_abcdef123456",
+  arguments: "off",
+});
+if (performance.now() - start >= 50) {
+  throw new Error("/traffic off must not block on the daemon");
+}
+const off = requests.find((r) => r.url.endsWith("/session/off"));
+if (!off) throw new Error("/traffic off must dismiss this session");
+if (!off.body.session_id.startsWith(`opencode-${process.pid}-`)) {
+  throw new Error(`unexpected session id: ${off.body.session_id}`);
+}
+if (off.body.parent_pid !== process.pid) {
+  throw new Error(`expected parent_pid ${process.pid}, got ${off.body.parent_pid}`);
+}
+
+requests.length = 0;
+start = performance.now();
+await hooks["command.execute.before"]({
+  command: "traffic",
+  sessionID: "ses_abcdef123456",
+  arguments: "",
+});
+if (performance.now() - start >= 200) {
+  throw new Error("/traffic must spawn the CLI without waiting for the LLM or daemon");
+}
+if (requests.some((r) => r.url.endsWith("/session/on"))) {
+  throw new Error("/traffic on must launch the CLI directly instead of POSTing");
+}
+
+start = performance.now();
+await hooks["command.execute.before"]({
+  command: "traffic",
+  sessionID: "ses_abcdef123456",
+  arguments: "ghost on",
+});
+await hooks["command.execute.before"]({
+  command: "traffic",
+  sessionID: "ses_abcdef123456",
+  arguments: "scale 0.75",
+});
+if (performance.now() - start >= 200) {
+  throw new Error("/traffic ghost/scale must not block on the daemon");
+}
+
+globalThis.fetch = async () => {
+  throw new TypeError("fetch failed: ECONNREFUSED");
+};
 await hooks.event({ event: { type: "session.busy" } });
 "#;
 
@@ -247,6 +300,40 @@ await hooks.event({ event: { type: "session.busy" } });
         "Node.js plugin contract test failed:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn test_cli_flags_parent_pid_and_session_id() {
+    let old_session = std::env::var_os("TRAFFIC_STATUS_SESSION");
+    let old_parent = std::env::var_os("TRAFFIC_STATUS_PARENT_PID");
+    std::env::remove_var("TRAFFIC_STATUS_SESSION");
+    std::env::remove_var("TRAFFIC_STATUS_PARENT_PID");
+
+    let args: Vec<String> = [
+        "traffic-status",
+        "on",
+        "OpenCode",
+        "--parent-pid",
+        "4242",
+        "--session-id",
+        "opencode-4242-deadbeef",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+
+    assert_eq!(traffic_status::cli::resolve_parent_pid(&args), Some(4242));
+    assert_eq!(
+        traffic_status::cli::resolve_session_id(&args),
+        "opencode-4242-deadbeef"
+    );
+
+    if let Some(value) = old_session {
+        std::env::set_var("TRAFFIC_STATUS_SESSION", value);
+    }
+    if let Some(value) = old_parent {
+        std::env::set_var("TRAFFIC_STATUS_PARENT_PID", value);
+    }
 }
 
 #[test]

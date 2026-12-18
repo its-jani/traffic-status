@@ -9,49 +9,37 @@ const PORT = process.env.TRAFFIC_STATUS_PORT || "8765";
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 const STATE_TIMEOUT_MS = 8;
 
-async function isDaemonRunning() {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 300);
-    const res = await fetch(`${BASE_URL}/ping`, { signal: controller.signal });
-    clearTimeout(timeout);
-    return res.ok;
-  } catch {
-    return false;
-  }
+function getStableBinPath() {
+  const isWin = os.platform() === "win32";
+  const binName = isWin ? "traffic-status.exe" : "traffic-status";
+  return isWin
+    ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "traffic-status", "bin", binName)
+    : path.join(os.homedir(), ".local", "share", "traffic-status", "bin", binName);
 }
 
 function getCandidateBinPaths() {
   const isWin = os.platform() === "win32";
   const binName = isWin ? "traffic-status.exe" : "traffic-status";
   const candidates = [
+    getStableBinPath(),
     binName,
-    isWin
-      ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "traffic-status", "bin", binName)
-      : path.join(os.homedir(), ".local", "share", "traffic-status", "bin", binName),
     path.join(os.homedir(), ".cargo", "bin", binName),
   ];
   return candidates;
 }
 
-async function ensureDaemonRunning() {
-  if (await isDaemonRunning()) return true;
-
-  const candidates = getCandidateBinPaths();
-  for (const bin of candidates) {
+function spawnTrafficDetached(args) {
+  for (const bin of getCandidateBinPaths()) {
     try {
       if (bin.includes(path.sep) && !fs.existsSync(bin)) continue;
-      const child = spawn(bin, ["daemon"], {
+      const child = spawn(bin, args, {
         detached: true,
         stdio: "ignore",
         windowsHide: true,
       });
+      child.on("error", () => {});
       child.unref();
-
-      for (let i = 0; i < 20; i++) {
-        await new Promise((r) => setTimeout(r, 100));
-        if (await isDaemonRunning()) return true;
-      }
+      return true;
     } catch {
       // try next candidate
     }
@@ -59,22 +47,17 @@ async function ensureDaemonRunning() {
   return false;
 }
 
-async function sendTrafficPayload(endpoint, body, autoStart = false) {
-  // Tag every payload with the agent name and OpenCode's PID so the daemon
-  // auto-closes this session as soon as OpenCode or its terminal exits.
+async function sendTrafficPayload(endpoint, body) {
+  // Tag every payload with OpenCode's PID so the daemon auto-closes this
+  // session as soon as OpenCode exits.
   const payload = {
     source: "opencode",
-    parent_pid: process.ppid || process.pid,
+    parent_pid: process.pid,
     ...body,
   };
   const controller = new AbortController();
-  const timeoutMs = autoStart ? 1000 : STATE_TIMEOUT_MS;
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const timeout = setTimeout(() => controller.abort(), STATE_TIMEOUT_MS);
   try {
-    if (autoStart) {
-      const started = await ensureDaemonRunning();
-      if (!started) return false;
-    }
     const res = await fetch(`${BASE_URL}${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -83,7 +66,7 @@ async function sendTrafficPayload(endpoint, body, autoStart = false) {
     });
     return res.ok;
   } catch {
-    // Never auto-spawn on background /state calls; fail silently in <10ms.
+    // Background calls never auto-spawn; fail silently in <10ms.
     return false;
   } finally {
     clearTimeout(timeout);
@@ -122,18 +105,17 @@ export const TrafficStatusPlugin = async (_ctx) => {
           if (args.action === "on") {
             isSessionActive = true;
             isAwaitingInput = false;
-            const ok = await sendTrafficPayload(
-              "/session/on",
-              {
-                session_id: activeSessionId,
-                label: "OpenCode",
-                state: "green",
-              },
-              true
-            );
+            const ok = spawnTrafficDetached([
+              "on",
+              "OpenCode",
+              "--parent-pid",
+              String(process.pid),
+              "--session-id",
+              activeSessionId,
+            ]);
             return ok
               ? "Traffic Status activated (Green) 🟢"
-              : "Failed to connect to Traffic Status daemon. Ensure traffic-status is installed.";
+              : "Failed to start Traffic Status. Ensure traffic-status is installed.";
           }
           if (args.action === "off") {
             isSessionActive = false;
@@ -145,7 +127,7 @@ export const TrafficStatusPlugin = async (_ctx) => {
           }
           if (args.action === "ghost") {
             const enable = (args.message || "on").toLowerCase() !== "off";
-            const ok = await sendTrafficPayload("/config", { ghost: enable }, false);
+            const ok = await sendTrafficPayload("/config", { ghost: enable });
             if (!ok) return "Traffic Status is not running. Run /traffic on first.";
             return enable
               ? "Ghost mode enabled — clicks pass through, hold Alt to drag 👻"
@@ -154,7 +136,7 @@ export const TrafficStatusPlugin = async (_ctx) => {
           if (args.action === "scale") {
             const scale = Number.parseFloat(args.message || "1");
             if (!Number.isFinite(scale)) return "Usage: traffic scale <0.5-2.0>";
-            const ok = await sendTrafficPayload("/config", { scale }, false);
+            const ok = await sendTrafficPayload("/config", { scale });
             return ok
               ? `Widget scale set to ${scale}x 🔍`
               : "Traffic Status is not running. Run /traffic on first.";
@@ -189,7 +171,7 @@ export const TrafficStatusPlugin = async (_ctx) => {
           "session.idle": "green",
         };
         const state = stateByEvent[event.type];
-        if (state) {
+        if (state && isSessionActive) {
           if (state === "yellow" || event.type === "session.idle" || event.type === "session.error") {
             isAwaitingInput = false;
           } else if (event.type === "permission.updated") {
@@ -314,34 +296,42 @@ export const TrafficStatusPlugin = async (_ctx) => {
     },
 
     "command.execute.before": async (input) => {
-      bindSession(input.sessionID);
+      const sessionId = bindSession(input.sessionID);
       isAwaitingInput = false;
       const cmd = (input.command || "").trim().toLowerCase();
-      const cmdArgs = (input.arguments || "").trim().toLowerCase();
       if (cmd === "traffic") {
-        if (cmdArgs.startsWith("off") || cmdArgs.startsWith("shutdown") || cmdArgs.startsWith("clear")) {
+        const tokens = (input.arguments || "").trim().split(/\s+/).filter(Boolean);
+        const action = (tokens[0] || "on").toLowerCase();
+        const arg = tokens[1];
+        if (action === "off" || action === "shutdown" || action === "clear") {
           isSessionActive = false;
-          await sendTrafficPayload("/session/off", { session_id: activeSessionId });
+          await sendTrafficPayload("/session/off", { session_id: sessionId });
           return;
         }
-        if (cmdArgs === "" || cmdArgs.startsWith("on")) {
+        if (action === "on") {
           isSessionActive = true;
-          await sendTrafficPayload(
-            "/session/on",
-            {
-              session_id: activeSessionId,
-              label: "OpenCode",
-              state: "yellow",
-              message: "Activating Traffic Status... 🟡",
-            },
-            true
-          );
+          spawnTrafficDetached([
+            "on",
+            "OpenCode",
+            "--parent-pid",
+            String(process.pid),
+            "--session-id",
+            sessionId,
+          ]);
+          return;
+        }
+        if (action === "ghost") {
+          spawnTrafficDetached(["ghost", (arg || "toggle").toLowerCase()]);
+          return;
+        }
+        if (action === "scale") {
+          if (arg) spawnTrafficDetached(["scale", arg]);
           return;
         }
       }
       if (isSessionActive) {
         await sendTrafficPayload("/state", {
-          session_id: activeSessionId,
+          session_id: sessionId,
           state: "yellow",
           message: `Executing ${input.command || "command"}... 🟡`,
         });
