@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-18
+
+### Fixed
+- **Deterministic `/traffic` Interception**: The OpenCode plugin now handles `/traffic`, `/traffic on`, `/traffic off`, `/traffic ghost`, and `/traffic scale` directly in `command.execute.before`, spawning the stable binary detached with the true OpenCode PID instead of waiting on an LLM tool call or daemon startup.
+- **Persistent Host PID Binding**: `traffic-status on` now accepts `--session-id` and `--parent-pid`, and Windows process-tree fallback skips transient `cmd.exe`, `powershell.exe`, `pwsh.exe`, and `conhost.exe` wrappers so widgets stay bound to the owning terminal/IDE host.
+
+### Tests
+- Added coverage for `--parent-pid`/`--session-id` parsing, wrapper-skipping process-tree resolution, and deterministic OpenCode command hook behavior.
+
 ## [0.4.1] - 2026-12-03
 
 ### Added
