@@ -1,4 +1,4 @@
-# 🚦 traffic-status
+# 🚦 traffic-status 
 
 > Minimalist floating desktop traffic status widget for AI coding agents (**Claude Code**, **Qoder CLI**, **Codex**, **OpenCode**, **Antigravity CLI**).
 >
