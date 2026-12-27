@@ -242,7 +242,7 @@ impl SessionStore {
                     self.push_order_if_missing(&session_id);
                 }
                 self.active = Some(session_id);
-                Vec::new()
+                vec![AppEffect::Repaint]
             }
             IpcCommand::SessionOn {
                 session_id,
@@ -335,7 +335,7 @@ mod tests {
             parent_pid: Some(1234),
             message: Some("boom".into()),
         });
-        assert!(effects.is_empty());
+        assert_eq!(effects, vec![AppEffect::Repaint]);
         assert!(!s.sessions().contains_key("agent-1"));
         assert_eq!(s.order(), ["session-1"]);
         assert_eq!(s.active_id(), Some("session-1"));

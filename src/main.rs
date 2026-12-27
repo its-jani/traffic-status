@@ -37,24 +37,6 @@ fn main() -> eframe::Result<()> {
 
     let (tx, rx): (Sender<IpcCommand>, Receiver<IpcCommand>) = unbounded();
 
-    // Start background Tokio IPC server
-    let server_tx = tx.clone();
-    std::thread::Builder::new()
-        .name("ipc-server".to_string())
-        .spawn(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("Failed to create Tokio runtime");
-            rt.block_on(async move {
-                if let Err(e) = start_ipc_server(port, server_tx).await {
-                    eprintln!("[Traffic Status] IPC Server error on port {port}: {e}");
-                }
-            });
-        })
-        .expect("Failed to spawn IPC thread");
-
     // Eframe window options: Authentic vertical floating widget at top-right corner
     // Outer dimensions: 104x280px (full) or 104x116px (compact) at scale 1.0
     let config = AppConfig::load();
@@ -92,7 +74,27 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Traffic Status",
         native_options,
-        Box::new(move |cc| Ok(Box::new(TrafficStatusApp::new(cc, rx, config)))),
+        Box::new(move |cc| {
+            // Start the Tokio IPC server with a clone of the egui context so
+            // every incoming POST wakes the UI immediately.
+            let repaint_ctx = cc.egui_ctx.clone();
+            std::thread::Builder::new()
+                .name("ipc-server".to_string())
+                .spawn(move || {
+                    let rt = tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .enable_all()
+                        .build()
+                        .expect("Failed to create Tokio runtime");
+                    rt.block_on(async move {
+                        if let Err(e) = start_ipc_server(port, tx, Some(repaint_ctx)).await {
+                            eprintln!("[Traffic Status] IPC Server error on port {port}: {e}");
+                        }
+                    });
+                })
+                .expect("Failed to spawn IPC thread");
+            Ok(Box::new(TrafficStatusApp::new(cc, rx, config)))
+        }),
     )
 }
 

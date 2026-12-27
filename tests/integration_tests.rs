@@ -213,6 +213,7 @@ process.env.LOCALAPPDATA = isolated;
 process.env.USERPROFILE = isolated;
 process.env.HOME = isolated;
 process.env.PATH = isolated;
+process.env.TRAFFIC_DEBUG = "1";
 
 const mod = await import(pathToFileURL(process.argv[1]));
 if (mod.default?.id !== "traffic-status") {
@@ -282,6 +283,88 @@ await hooks["command.execute.before"]({
 if (performance.now() - start >= 200) {
   throw new Error("/traffic ghost/scale must not block on the daemon");
 }
+
+const lastState = () => requests.at(-1)?.body.state;
+const lastSession = () => requests.at(-1)?.body.session_id;
+
+requests.length = 0;
+await hooks.event({
+  event: {
+    type: "session.status",
+    properties: { sessionID: "ses_abcdef123456", status: { type: "busy" } },
+  },
+});
+if (lastState() !== "yellow") throw new Error(`busy should be yellow, got ${lastState()}`);
+
+await hooks.event({
+  event: {
+    type: "permission.asked",
+    properties: { id: "perm_1", sessionID: "ses_abcdef123456" },
+  },
+});
+if (lastState() !== "red") throw new Error(`permission.asked should be red, got ${lastState()}`);
+
+await hooks.event({
+  event: {
+    type: "permission.replied",
+    properties: { sessionID: "ses_abcdef123456", requestID: "perm_1", reply: "once" },
+  },
+});
+if (lastState() !== "yellow") throw new Error(`permission.replied should be yellow, got ${lastState()}`);
+
+await hooks.event({
+  event: {
+    type: "session.status",
+    properties: { sessionID: "ses_abcdef123456", status: { type: "idle" } },
+  },
+});
+if (lastState() !== "green") throw new Error(`idle should be green, got ${lastState()}`);
+
+await hooks.event({
+  event: {
+    type: "question.asked",
+    properties: { id: "q_1", sessionID: "ses_abcdef123456" },
+  },
+});
+if (lastState() !== "red") throw new Error(`question.asked should be red, got ${lastState()}`);
+
+await hooks.event({
+  event: { type: "session.idle", properties: { sessionID: "ses_abcdef123456" } },
+});
+if (lastState() !== "red") throw new Error(`idle while awaiting input should stay red, got ${lastState()}`);
+
+await hooks.event({
+  event: {
+    type: "question.replied",
+    properties: { sessionID: "ses_abcdef123456", requestID: "q_1", answers: [["yes"]] },
+  },
+});
+if (lastState() !== "yellow") throw new Error(`question.replied should be yellow, got ${lastState()}`);
+
+await hooks.event({
+  event: { type: "session.idle", properties: { sessionID: "ses_abcdef123456" } },
+});
+if (lastState() !== "green") throw new Error(`idle after reply should be green, got ${lastState()}`);
+
+await hooks.event({
+  event: {
+    type: "message.part.updated",
+    properties: { part: { sessionID: "ses_stream99" } },
+  },
+});
+if (lastState() !== "yellow") throw new Error(`message.part.updated should be yellow, got ${lastState()}`);
+if (!lastSession().endsWith("-ses_stre")) {
+  throw new Error(`message.part.updated should bind nested sessionID, got ${lastSession()}`);
+}
+
+const logPath = process.platform === "win32"
+  ? path.join(isolated, "traffic-status", "hook.log")
+  : path.join(isolated, ".local", "share", "traffic-status", "hook.log");
+if (!fs.existsSync(logPath)) throw new Error("TRAFFIC_DEBUG=1 must write hook.log");
+const logText = fs.readFileSync(logPath, "utf8");
+if (!logText.includes("command.execute.before")) throw new Error("hook.log must record command hook");
+if (!logText.includes("permission.asked")) throw new Error("hook.log must record permission.asked event");
+if (!logText.includes("question.asked")) throw new Error("hook.log must record question.asked event");
 
 globalThis.fetch = async () => {
   throw new TypeError("fetch failed: ECONNREFUSED");
@@ -447,9 +530,11 @@ async fn test_server_http_security_and_contracts() {
 
     let (tx, _rx) = unbounded::<IpcCommand>();
     let port = 18765; // Test port
+    let repaint_ctx = eframe::egui::Context::default();
+    let server_ctx = repaint_ctx.clone();
 
     let server_handle = tokio::spawn(async move {
-        let _ = start_ipc_server(port, tx).await;
+        let _ = start_ipc_server(port, tx, Some(server_ctx)).await;
     });
 
     // Wait for server to bind
@@ -522,23 +607,30 @@ async fn test_server_http_security_and_contracts() {
         assert!(resp.starts_with("HTTP/1.1 400 Bad Request"));
     }
 
-    // 5. POST /state with valid JSON -> 200 OK
+    // 5. POST /state with valid JSON -> 200 OK, even when headers and body
+    // arrive in separate TCP writes (Invoke-WebRequest behaves this way).
     {
         let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
             .await
             .unwrap();
         let body = r#"{"session_id":"test-sess","state":"yellow","message":"Running tests"}"#;
-        let req = format!(
-            "POST /state HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
+        let headers = format!(
+            "POST /state HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
         );
-        stream.write_all(req.as_bytes()).await.unwrap();
+        stream.write_all(headers.as_bytes()).await.unwrap();
+        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+        stream.write_all(body.as_bytes()).await.unwrap();
         let mut buf = Vec::new();
         stream.read_to_end(&mut buf).await.unwrap();
         let resp = String::from_utf8_lossy(&buf);
         assert!(resp.starts_with("HTTP/1.1 200 OK"));
         assert!(resp.contains(r#""status":"ok""#));
+        assert!(resp.contains(r#""session_id":"test-sess""#));
+        assert!(
+            repaint_ctx.has_requested_repaint(),
+            "POST /state must wake the egui event loop immediately"
+        );
     }
 
     server_handle.abort();
@@ -557,7 +649,7 @@ async fn test_server_survives_1000_malformed_requests() {
     let port = 18766;
 
     let server_handle = tokio::spawn(async move {
-        let _ = start_ipc_server(port, tx).await;
+        let _ = start_ipc_server(port, tx, None).await;
     });
 
     tokio::time::sleep(Duration::from_millis(200)).await;

@@ -5,6 +5,7 @@
 mod http;
 
 use crossbeam_channel::Sender;
+use eframe::egui;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -14,6 +15,7 @@ use http::{decide, decide_raw, parse_head, HttpOutcome, MAX_REQUEST_SIZE};
 pub async fn start_ipc_server(
     port: u16,
     tx: Sender<IpcCommand>,
+    repaint_ctx: Option<egui::Context>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let addr = format!("127.0.0.1:{}", port);
     let listener = TcpListener::bind(&addr).await?;
@@ -23,8 +25,9 @@ pub async fn start_ipc_server(
         match listener.accept().await {
             Ok((mut socket, _client_addr)) => {
                 let tx_clone = tx.clone();
+                let repaint_ctx = repaint_ctx.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = handle_connection(&mut socket, tx_clone).await {
+                    if let Err(e) = handle_connection(&mut socket, tx_clone, repaint_ctx).await {
                         eprintln!("[Traffic Status] Connection error: {e}");
                     }
                 });
@@ -39,11 +42,28 @@ pub async fn start_ipc_server(
 async fn handle_connection(
     socket: &mut TcpStream,
     tx: Sender<IpcCommand>,
+    repaint_ctx: Option<egui::Context>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut buf = vec![0u8; MAX_REQUEST_SIZE];
-    let n = socket.read(&mut buf).await?;
+    let mut n = socket.read(&mut buf).await?;
     if n == 0 {
         return Ok(());
+    }
+
+    // Clients such as PowerShell's Invoke-WebRequest often send headers and
+    // body in separate TCP writes; finish the declared body before parsing.
+    if let Some(body_start) = header_body_start(&buf[..n]) {
+        let head_text = String::from_utf8_lossy(&buf[..body_start]);
+        if let Some(content_length) = parse_head(&head_text).and_then(|h| h.content_length) {
+            let target = body_start.saturating_add(content_length).min(buf.len());
+            while n < target {
+                let read = socket.read(&mut buf[n..target]).await?;
+                if read == 0 {
+                    break;
+                }
+                n += read;
+            }
+        }
     }
 
     if n >= MAX_REQUEST_SIZE {
@@ -62,9 +82,9 @@ async fn handle_connection(
         || raw_text.starts_with("DELETE ")
         || raw_text.starts_with("OPTIONS ")
     {
-        handle_http_request(socket, &raw_text, tx).await?;
+        handle_http_request(socket, &raw_text, tx, repaint_ctx.as_ref()).await?;
     } else {
-        handle_raw_payload(socket, &raw_text, tx).await?;
+        handle_raw_payload(socket, &raw_text, tx, repaint_ctx.as_ref()).await?;
     }
 
     Ok(())
@@ -74,6 +94,7 @@ async fn handle_http_request(
     socket: &mut TcpStream,
     raw_text: &str,
     tx: Sender<IpcCommand>,
+    repaint_ctx: Option<&egui::Context>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(head) = parse_head(raw_text) else {
         send_response(
@@ -96,11 +117,21 @@ async fn handle_http_request(
             body,
         } => {
             let _ = tx.send(command);
+            if let Some(ctx) = repaint_ctx {
+                ctx.request_repaint();
+            }
             send_response(socket, status, "application/json", &body).await?;
         }
     }
 
     Ok(())
+}
+
+fn header_body_start(buf: &[u8]) -> Option<usize> {
+    buf.windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| p + 4)
+        .or_else(|| buf.windows(2).position(|w| w == b"\n\n").map(|p| p + 2))
 }
 
 async fn send_response(
@@ -126,6 +157,7 @@ async fn handle_raw_payload(
     socket: &mut TcpStream,
     raw_text: &str,
     tx: Sender<IpcCommand>,
+    repaint_ctx: Option<&egui::Context>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let text = raw_text.trim();
     if text.is_empty() {
@@ -134,6 +166,9 @@ async fn handle_raw_payload(
 
     if let Some(command) = decide_raw(text) {
         let _ = tx.send(command);
+        if let Some(ctx) = repaint_ctx {
+            ctx.request_repaint();
+        }
     }
 
     let _ = socket.write_all(b"{\"status\":\"ok\"}\n").await;

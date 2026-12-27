@@ -42,6 +42,7 @@ const GREEN_GLOW_HZ: f32 = 0.5;
 
 pub struct TrafficStatusApp {
     rx: Receiver<IpcCommand>,
+    egui_ctx: egui::Context,
     store: SessionStore,
     config: AppConfig,
     pulse_phase: f32,
@@ -67,10 +68,11 @@ impl TrafficStatusApp {
     ) -> Self {
         let config = config.sanitized();
         let passthrough = config.ghost;
+        let egui_ctx = cc.egui_ctx.clone();
 
         // Wake the UI loop every 2s so dead parent PIDs are detected promptly
         // even while the bulb is steady green and idle.
-        let repaint_ctx = cc.egui_ctx.clone();
+        let repaint_ctx = egui_ctx.clone();
         let _ = std::thread::Builder::new()
             .name("parent-monitor".to_string())
             .spawn(move || loop {
@@ -80,6 +82,7 @@ impl TrafficStatusApp {
 
         Self {
             rx,
+            egui_ctx,
             store: SessionStore::with_default_session(),
             config,
             pulse_phase: 0.0,
@@ -95,28 +98,35 @@ impl TrafficStatusApp {
         }
     }
 
-    fn apply_effects(&self, ctx: &egui::Context, effects: Vec<AppEffect>) {
+    fn apply_effects(&self, effects: Vec<AppEffect>) {
         for effect in effects {
             match effect {
-                AppEffect::Repaint => ctx.request_repaint(),
-                AppEffect::Unminimize => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false))
-                }
-                AppEffect::FocusWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
-                AppEffect::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                AppEffect::Repaint => self.egui_ctx.request_repaint(),
+                AppEffect::Unminimize => self
+                    .egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(false)),
+                AppEffect::FocusWindow => self
+                    .egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Focus),
+                AppEffect::CloseWindow => self
+                    .egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Close),
                 AppEffect::ExitProcess => std::process::exit(0),
             }
         }
     }
 
-    fn process_ipc_events(&mut self, ctx: &egui::Context) {
+    fn process_ipc_events(&mut self) {
         while let Ok(cmd) = self.rx.try_recv() {
+            // Always repaint immediately for every IPC update, even `/config`
+            // which does not go through the session store effects.
+            self.egui_ctx.request_repaint();
             if let IpcCommand::UpdateConfig { scale, ghost } = cmd {
                 self.apply_config(scale, ghost);
                 continue;
             }
             let effects = self.store.apply(cmd);
-            self.apply_effects(ctx, effects);
+            self.apply_effects(effects);
         }
     }
 
@@ -140,15 +150,15 @@ impl TrafficStatusApp {
     }
 
     /// Monitor owning parent processes (every 2s) and expire silent sessions.
-    fn maintain_sessions(&mut self, ctx: &egui::Context) {
+    fn maintain_sessions(&mut self) {
         if self.last_prune.elapsed() < Duration::from_secs(2) {
             return;
         }
         self.last_prune = Instant::now();
         let dead_effects = self.store.prune_dead_parents(is_process_alive);
-        self.apply_effects(ctx, dead_effects);
+        self.apply_effects(dead_effects);
         let stale_effects = self.store.prune_stale(SESSION_TTL);
-        self.apply_effects(ctx, stale_effects);
+        self.apply_effects(stale_effects);
     }
 
     fn widget_size(&self) -> Vec2 {
@@ -217,8 +227,8 @@ impl eframe::App for TrafficStatusApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.process_ipc_events(ctx);
-        self.maintain_sessions(ctx);
+        self.process_ipc_events();
+        self.maintain_sessions();
         self.update_passthrough(ctx);
         self.persist_position_if_moved(ctx);
 
