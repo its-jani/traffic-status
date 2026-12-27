@@ -5,6 +5,7 @@ pub mod installer;
 pub mod ipc;
 pub mod process;
 pub mod types;
+pub mod ui;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui;

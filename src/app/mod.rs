@@ -8,6 +8,7 @@ use crate::app::session::{AppEffect, SessionStore, SESSION_TTL};
 use crate::config::{self, AppConfig, WindowPlacement};
 use crate::process::is_process_alive;
 use crate::types::{IpcCommand, LightState};
+use crate::ui;
 
 /// Capsule width in design points at `scale == 1.0`.
 const CAPSULE_WIDTH: f32 = 104.0;
@@ -24,12 +25,20 @@ const COMPACT_WINDOW_HEIGHT: f32 = 116.0;
 /// Duration of the hover-control fade-in/out animation in seconds.
 const CONTROLS_FADE_SECS: f32 = 0.15;
 
-/// 1.6 s attention pulse for the red lamp.
-const PULSE_PERIOD_SECS: f32 = 1.6;
+/// 1.8 s attention pulse for the red lamp.
+const PULSE_PERIOD_SECS: f32 = 1.8;
 const PULSE_SPEED: f32 = std::f32::consts::TAU / PULSE_PERIOD_SECS;
 /// Pulse oscillates between 82% and 100% brightness.
 const PULSE_MID: f32 = 0.91;
 const PULSE_AMPLITUDE: f32 = 0.09;
+/// Exponential transition speed: ~95% settled after 250 ms.
+const TRANSITION_SPEED: f32 = 12.0;
+/// Subtle yellow shimmer: ±5% brightness at 4 Hz.
+const YELLOW_SHIMMER_AMPLITUDE: f32 = 0.05;
+const YELLOW_SHIMMER_HZ: f32 = 4.0;
+/// Calm green glow: ±3% brightness at 0.5 Hz.
+const GREEN_GLOW_AMPLITUDE: f32 = 0.03;
+const GREEN_GLOW_HZ: f32 = 0.5;
 
 pub struct TrafficStatusApp {
     rx: Receiver<IpcCommand>,
@@ -248,17 +257,20 @@ impl eframe::App for TrafficStatusApp {
             0.0
         };
 
-        // 250ms smooth exponential blend (speed ~ 12.0)
-        let blend_speed = 12.0 * dt;
-        self.red_weight += (target_red - self.red_weight) * blend_speed.min(1.0);
-        self.yellow_weight += (target_yellow - self.yellow_weight) * blend_speed.min(1.0);
-        self.green_weight += (target_green - self.green_weight) * blend_speed.min(1.0);
+        // 250ms smooth exponential blend.
+        let blend = 1.0 - (-TRANSITION_SPEED * dt).exp();
+        self.red_weight += (target_red - self.red_weight) * blend;
+        self.yellow_weight += (target_yellow - self.yellow_weight) * blend;
+        self.green_weight += (target_green - self.green_weight) * blend;
 
         let is_animating_transition = (target_red - self.red_weight).abs() > 0.01
             || (target_yellow - self.yellow_weight).abs() > 0.01
             || (target_green - self.green_weight).abs() > 0.01;
 
-        if self.store.has_active_animation() || is_animating_transition {
+        if self.store.has_active_animation()
+            || is_animating_transition
+            || current_state == LightState::Green
+        {
             self.pulse_phase = (self.pulse_phase + dt * PULSE_SPEED) % std::f32::consts::TAU;
             ctx.request_repaint_after(Duration::from_millis(16));
         } else {
@@ -266,8 +278,11 @@ impl eframe::App for TrafficStatusApp {
         }
 
         // Slow sinusoidal breathing so a blocked permission prompt catches
-        // peripheral attention without jarring flashes.
-        let red_pulse = PULSE_MID + PULSE_AMPLITUDE * self.pulse_phase.sin();
+        // peripheral attention without jarring flashes; yellow gets a subtle
+        // faster shimmer while it is working and green breathes calmly.
+        let red_pulse = red_pulse(self.pulse_phase);
+        let yellow_shimmer = yellow_shimmer(self.pulse_phase);
+        let green_glow = green_glow(self.pulse_phase);
 
         let fade_step = (dt / CONTROLS_FADE_SECS).min(1.0);
         let scale = self.config.scale;
@@ -299,7 +314,7 @@ impl eframe::App for TrafficStatusApp {
                                     if let Some(sess) = self.store.sessions().get(session_id) {
                                         let is_selected =
                                             self.store.active_id() == Some(session_id.as_str());
-                                        let tab_dot_color = lamp_color(sess.state);
+                                        let tab_dot_color = ui::lamp_color(sess.state);
 
                                         let tab_btn = egui::Button::new(
                                             egui::RichText::new(format!("{}", idx + 1))
@@ -352,22 +367,24 @@ impl eframe::App for TrafficStatusApp {
 
                         let painter = ui.painter_at(capsule_rect);
                         if self.config.compact {
-                            render_frosted_compact_light(
+                            ui::render_compact_light(
                                 &painter,
                                 capsule_rect,
                                 self.red_weight,
                                 self.yellow_weight,
-                                self.green_weight,
+                                self.green_weight * green_glow,
                                 red_pulse,
+                                yellow_shimmer,
                             );
                         } else {
-                            render_frosted_traffic_light(
+                            ui::render_traffic_light(
                                 &painter,
                                 capsule_rect,
                                 self.red_weight,
                                 self.yellow_weight,
-                                self.green_weight,
+                                self.green_weight * green_glow,
                                 red_pulse,
+                                yellow_shimmer,
                             );
                         }
 
@@ -451,16 +468,6 @@ impl eframe::App for TrafficStatusApp {
                     }
                 }
             });
-    }
-}
-
-/// Lamp color for one session, reused by the tab rail.
-fn lamp_color(state: LightState) -> Color32 {
-    match state {
-        LightState::Red => Color32::from_rgb(248, 113, 113), // #F87171
-        LightState::Yellow => Color32::from_rgb(251, 191, 36), // #FBBF24
-        LightState::Green => Color32::from_rgb(74, 222, 128), // #4ADE80
-        LightState::Off => Color32::from_rgb(80, 85, 100),
     }
 }
 
@@ -610,440 +617,27 @@ fn draw_hover_controls(
     );
 }
 
-/// Frosted silicone/glass optical palette for a single lamp.
-#[derive(Clone, Copy)]
-struct LampPalette {
-    inactive_lit: Color32,
-    inactive_shadow: Color32,
-    active_edge: Color32,
-    active_mid: Color32,
-    active_core: Color32,
-    rim_tint: Color32,
-}
-
-const RED_PALETTE: LampPalette = LampPalette {
-    inactive_lit: Color32::from_rgb(158, 90, 99), // #9E5A63
-    inactive_shadow: Color32::from_rgb(110, 63, 70), // #6E3F46
-    active_edge: Color32::from_rgb(218, 56, 66),
-    active_mid: Color32::from_rgb(248, 113, 113), // #F87171
-    active_core: Color32::from_rgb(252, 152, 152),
-    rim_tint: Color32::from_rgb(254, 180, 180),
-};
-
-const YELLOW_PALETTE: LampPalette = LampPalette {
-    inactive_lit: Color32::from_rgb(166, 142, 116), // #A68E74
-    inactive_shadow: Color32::from_rgb(117, 99, 80), // #756350
-    active_edge: Color32::from_rgb(217, 138, 18),
-    active_mid: Color32::from_rgb(251, 191, 36), // #FBBF24
-    active_core: Color32::from_rgb(253, 218, 110),
-    rim_tint: Color32::from_rgb(254, 232, 160),
-};
-
-const GREEN_PALETTE: LampPalette = LampPalette {
-    inactive_lit: Color32::from_rgb(58, 79, 72),    // #3A4F48
-    inactive_shadow: Color32::from_rgb(40, 56, 51), // #283833
-    active_edge: Color32::from_rgb(52, 211, 153),   // #34D399
-    active_mid: Color32::from_rgb(74, 222, 128),    // #4ADE80
-    active_core: Color32::from_rgb(110, 235, 165),
-    rim_tint: Color32::from_rgb(155, 245, 195),
-};
-
-#[inline]
-fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t.clamp(0.0, 1.0)
-}
-
-#[inline]
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    Color32::from_rgba_unmultiplied(
-        lerp_f32(a.r() as f32, b.r() as f32, t).round() as u8,
-        lerp_f32(a.g() as f32, b.g() as f32, t).round() as u8,
-        lerp_f32(a.b() as f32, b.b() as f32, t).round() as u8,
-        lerp_f32(a.a() as f32, b.a() as f32, t).round() as u8,
-    )
-}
-
 #[inline]
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Renders the frosted industrial hardware capsule, sculpted 3D visor cowls,
-/// and smooth subsurface diffuser lenses at exact `104x280` design proportions.
-fn render_frosted_traffic_light(
-    painter: &egui::Painter,
-    rect: Rect,
-    red_weight: f32,
-    yellow_weight: f32,
-    green_weight: f32,
-    red_pulse: f32,
-) {
-    let s = rect.width() / CAPSULE_WIDTH;
-    draw_frosted_capsule_body(painter, rect, s);
-
-    let center_x = rect.center().x;
-    let lamp_radius = 36.0 * s;
-    let start_y = rect.min.y + 24.5 * s + lamp_radius; // 60.5
-    let step_y = 80.0 * s;
-
-    let centers = [
-        Pos2::new(center_x, start_y),
-        Pos2::new(center_x, start_y + step_y),
-        Pos2::new(center_x, start_y + step_y * 2.0),
-    ];
-
-    draw_frosted_lamp(
-        painter,
-        centers[0],
-        lamp_radius,
-        red_weight * red_pulse,
-        &RED_PALETTE,
-        s,
-    );
-    draw_frosted_lamp(
-        painter,
-        centers[1],
-        lamp_radius,
-        yellow_weight,
-        &YELLOW_PALETTE,
-        s,
-    );
-    draw_frosted_lamp(
-        painter,
-        centers[2],
-        lamp_radius,
-        green_weight,
-        &GREEN_PALETTE,
-        s,
-    );
+/// `pulse_phase` advances at `PULSE_SPEED`, so one 1.8 s red cycle is `TAU`.
+fn phase_for_hz(phase: f32, hz: f32) -> f32 {
+    phase * PULSE_PERIOD_SECS * hz
 }
 
-/// Blends the three optical palettes smoothly so single-aperture compact mode
-/// cross-fades across states without snapping.
-fn blend_active_palette(red_w: f32, yellow_w: f32, green_w: f32) -> (LampPalette, f32) {
-    let total = red_w + yellow_w + green_w;
-    if total <= 0.001 {
-        return (GREEN_PALETTE, 0.0);
-    }
-
-    let mix_color = |pick: fn(&LampPalette) -> Color32| -> Color32 {
-        let rc = pick(&RED_PALETTE);
-        let yc = pick(&YELLOW_PALETTE);
-        let gc = pick(&GREEN_PALETTE);
-        let r =
-            (rc.r() as f32 * red_w + yc.r() as f32 * yellow_w + gc.r() as f32 * green_w) / total;
-        let g =
-            (rc.g() as f32 * red_w + yc.g() as f32 * yellow_w + gc.g() as f32 * green_w) / total;
-        let b =
-            (rc.b() as f32 * red_w + yc.b() as f32 * yellow_w + gc.b() as f32 * green_w) / total;
-        Color32::from_rgb(r.round() as u8, g.round() as u8, b.round() as u8)
-    };
-
-    let palette = LampPalette {
-        inactive_lit: mix_color(|p| p.inactive_lit),
-        inactive_shadow: mix_color(|p| p.inactive_shadow),
-        active_edge: mix_color(|p| p.active_edge),
-        active_mid: mix_color(|p| p.active_mid),
-        active_core: mix_color(|p| p.active_core),
-        rim_tint: mix_color(|p| p.rim_tint),
-    };
-    (palette, total.clamp(0.0, 1.0))
+fn red_pulse(phase: f32) -> f32 {
+    PULSE_MID + PULSE_AMPLITUDE * phase.sin()
 }
 
-/// Compact pill mode: a sleek single-aperture capsule displaying only the
-/// active priority color while preserving the 72px frosted diffuser and 3D visor.
-fn render_frosted_compact_light(
-    painter: &egui::Painter,
-    rect: Rect,
-    red_weight: f32,
-    yellow_weight: f32,
-    green_weight: f32,
-    red_pulse: f32,
-) {
-    let s = rect.width() / CAPSULE_WIDTH;
-    draw_frosted_capsule_body(painter, rect, s);
-
-    let lamp_radius = 36.0 * s;
-    let center = Pos2::new(rect.center().x, rect.min.y + 24.5 * s + lamp_radius);
-
-    let effective_red = red_weight * red_pulse;
-    let (palette, weight) = blend_active_palette(effective_red, yellow_weight, green_weight);
-    draw_frosted_lamp(painter, center, lamp_radius, weight, &palette, s);
+fn yellow_shimmer(phase: f32) -> f32 {
+    1.0 + YELLOW_SHIMMER_AMPLITUDE * phase_for_hz(phase, YELLOW_SHIMMER_HZ).sin()
 }
 
-/// Sculpted matte slate-charcoal capsule (`#252A32` / `#1E232A`) with subtle
-/// top-lit ambient bevel shading and soft elevation shadow.
-fn draw_frosted_capsule_body(painter: &egui::Painter, rect: Rect, s: f32) {
-    let corner_rounding = Rounding::same(rect.width() * 0.5);
-
-    // 1. Soft outer elevation shadow (cleanly tapered so nothing clips sharply)
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, 3.0 * s)).expand(1.5 * s),
-        Rounding::same(rect.width() * 0.5 + 1.5 * s),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 58),
-    );
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, 1.5 * s)).expand(0.5 * s),
-        Rounding::same(rect.width() * 0.5 + 0.5 * s),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 82),
-    );
-
-    // 2. Matte slate-charcoal shell base (#1E232A) with subtle sculpted top fill (#252A32)
-    painter.rect_filled(rect, corner_rounding, Color32::from_rgb(30, 35, 42));
-
-    // Upper bevel ambient sheen (smoothly faded lower boundary, confined to capsule width)
-    let upper_sheen = Rect::from_min_max(
-        rect.min,
-        Pos2::new(rect.max.x, rect.min.y + rect.height() * 0.52),
-    );
-    let bottom_r = (rect.height() * 0.18).min(rect.width() * 0.25);
-    painter.rect_filled(
-        upper_sheen,
-        Rounding {
-            nw: rect.width() * 0.5,
-            ne: rect.width() * 0.5,
-            sw: bottom_r,
-            se: bottom_r,
-        },
-        Color32::from_rgba_unmultiplied(37, 42, 50, 175),
-    );
-
-    // Subtle single-pixel top-lit ambient edge highlight & soft lower grounding edge
-    painter.rect_stroke(
-        rect,
-        corner_rounding,
-        Stroke::new(
-            1.0_f32 * s,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
-        ),
-    );
-    painter.rect_stroke(
-        rect.shrink(0.8 * s),
-        Rounding::same(rect.width() * 0.5 - 0.8 * s),
-        Stroke::new(0.8_f32 * s, Color32::from_rgba_unmultiplied(0, 0, 0, 95)),
-    );
-}
-
-/// Recessed aperture + frosted matte diffuser lens + sculpted 3D visor cowl.
-fn draw_frosted_lamp(
-    painter: &egui::Painter,
-    center: Pos2,
-    radius: f32,
-    weight: f32,
-    palette: &LampPalette,
-    s: f32,
-) {
-    let w = weight.clamp(0.0, 1.0);
-
-    // 1. Dark recessed seating well behind the frosted lens
-    let recess_r = radius + 2.0 * s;
-    painter.circle_filled(center, recess_r, Color32::from_rgb(17, 20, 25));
-    painter.circle_stroke(
-        center,
-        recess_r,
-        Stroke::new(0.8_f32 * s, Color32::from_rgba_unmultiplied(0, 0, 0, 150)),
-    );
-
-    // 2. Smooth vertex-colored radial subsurface diffuser lens (strictly within `radius`)
-    draw_frosted_lens_mesh(painter, center, radius, w, palette);
-
-    // 3. Soft inner rim diffusion glow when lit (contained strictly inside `radius`)
-    if w > 0.02 {
-        painter.circle_stroke(
-            center,
-            radius - 1.2 * s,
-            Stroke::new(
-                2.0_f32 * s,
-                Color32::from_rgba_unmultiplied(
-                    palette.rim_tint.r(),
-                    palette.rim_tint.g(),
-                    palette.rim_tint.b(),
-                    (52.0 * w) as u8,
-                ),
-            ),
-        );
-    }
-
-    // Gentle frosted glass perimeter definition
-    painter.circle_stroke(
-        center,
-        radius,
-        Stroke::new(
-            0.9_f32 * s,
-            Color32::from_rgba_unmultiplied(12, 14, 18, 175),
-        ),
-    );
-
-    // 4. Sculpted 3D cylindrical visor hood wrapping upper aperture
-    draw_sculpted_visor_cowl(painter, center, radius, s);
-}
-
-/// Renders a GPU-interpolated frosted lens disc with:
-/// - Smooth radial subsurface diffusion (no harsh white center hotspots)
-/// - Realistic curved dark cast shadow from the overhead visor on the upper third
-fn draw_frosted_lens_mesh(
-    painter: &egui::Painter,
-    center: Pos2,
-    radius: f32,
-    weight: f32,
-    palette: &LampPalette,
-) {
-    const SEGMENTS: usize = 48;
-    const RINGS: usize = 7;
-
-    let sample_color = |offset_x: f32, offset_y: f32| -> Color32 {
-        let r_norm = ((offset_x * offset_x + offset_y * offset_y).sqrt() / radius).clamp(0.0, 1.0);
-        let x_norm = (offset_x / radius).clamp(-1.0, 1.0);
-        let y_norm = (offset_y / radius).clamp(-1.0, 1.0);
-
-        // Curved visor cast shadow across the upper third of the lens.
-        let shadow_boundary = -0.18 - 0.16 * (1.0 - x_norm * x_norm);
-        let shadow_factor =
-            1.0 - smoothstep(shadow_boundary - 0.18, shadow_boundary + 0.18, y_norm);
-
-        // Unlit frosted silicone diffuser blends between lit lower tint and shadowed upper tint.
-        let inactive = lerp_color(palette.inactive_lit, palette.inactive_shadow, shadow_factor);
-        // Subtle frosted curvature dimming near outer rim even when unlit.
-        let inactive = lerp_color(inactive, palette.inactive_shadow, r_norm * r_norm * 0.25);
-
-        // Active subsurface diffusion: deeper rich edge -> saturated mid -> soft luminous core.
-        let active_body = if r_norm < 0.55 {
-            lerp_color(palette.active_core, palette.active_mid, r_norm / 0.55)
-        } else {
-            lerp_color(
-                palette.active_mid,
-                palette.active_edge,
-                (r_norm - 0.55) / 0.45,
-            )
-        };
-        // Even lit glass shows a gentle curved shadow directly under the visor lip.
-        let active_shaded = lerp_color(
-            active_body,
-            Color32::from_rgb(
-                (active_body.r() as f32 * 0.72) as u8,
-                (active_body.g() as f32 * 0.72) as u8,
-                (active_body.b() as f32 * 0.72) as u8,
-            ),
-            shadow_factor * 0.62,
-        );
-
-        lerp_color(inactive, active_shaded, weight)
-    };
-
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(center, sample_color(0.0, 0.0));
-
-    for ring in 1..=RINGS {
-        let ring_r = radius * (ring as f32 / RINGS as f32);
-        for seg in 0..SEGMENTS {
-            let angle = (seg as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-            let ox = ring_r * angle.cos();
-            let oy = ring_r * angle.sin();
-            mesh.colored_vertex(
-                Pos2::new(center.x + ox, center.y + oy),
-                sample_color(ox, oy),
-            );
-        }
-    }
-
-    // Center fan -> ring 1
-    for seg in 0..SEGMENTS {
-        let next = (seg + 1) % SEGMENTS;
-        mesh.add_triangle(0, 1 + seg as u32, 1 + next as u32);
-    }
-
-    // Concentric quads -> ring 2..RINGS
-    for ring in 1..RINGS {
-        let inner_start = 1 + (ring - 1) * SEGMENTS;
-        let outer_start = 1 + ring * SEGMENTS;
-        for seg in 0..SEGMENTS {
-            let next = (seg + 1) % SEGMENTS;
-            let i0 = (inner_start + seg) as u32;
-            let i1 = (inner_start + next) as u32;
-            let o0 = (outer_start + seg) as u32;
-            let o1 = (outer_start + next) as u32;
-            mesh.add_triangle(i0, o0, o1);
-            mesh.add_triangle(i0, o1, i1);
-        }
-    }
-
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-/// Renders a thick, smooth 3D cylindrical visor hood above the aperture with
-/// a soft top specular highlight and deep recessed underside lip.
-fn draw_sculpted_visor_cowl(painter: &egui::Painter, center: Pos2, radius: f32, s: f32) {
-    const SEGMENTS: usize = 36;
-    let start_angle: f32 = -std::f32::consts::PI * 0.96;
-    let end_angle: f32 = -std::f32::consts::PI * 0.04;
-
-    let inner_r = radius - 0.4 * s;
-    let hood_thickness = 5.4 * s;
-
-    let color_lip = Color32::from_rgb(13, 16, 21);
-    let color_body = Color32::from_rgb(33, 38, 46);
-    let color_crest = Color32::from_rgb(58, 66, 78);
-
-    let mut mesh = egui::Mesh::default();
-    let mut crest_points = Vec::with_capacity(SEGMENTS + 1);
-    let mut lip_points = Vec::with_capacity(SEGMENTS + 1);
-
-    for i in 0..=SEGMENTS {
-        let t = i as f32 / SEGMENTS as f32;
-        let angle = lerp_f32(start_angle, end_angle, t);
-        // Thickest at the top center (-PI/2), tapering gracefully into the housing cheeks.
-        let arch = (t * std::f32::consts::PI).sin().powf(0.72);
-        let local_thick = 1.6 * s + hood_thickness * arch;
-
-        let cos_a = angle.cos();
-        let sin_a = angle.sin();
-
-        let p_inner = Pos2::new(center.x + inner_r * cos_a, center.y + inner_r * sin_a);
-        let p_mid = Pos2::new(
-            center.x + (inner_r + local_thick * 0.55) * cos_a,
-            center.y + (inner_r + local_thick * 0.55) * sin_a - 0.6 * s * arch,
-        );
-        let p_outer = Pos2::new(
-            center.x + (inner_r + local_thick) * cos_a,
-            center.y + (inner_r + local_thick) * sin_a - 1.2 * s * arch,
-        );
-
-        mesh.colored_vertex(p_inner, color_lip);
-        mesh.colored_vertex(p_mid, lerp_color(color_lip, color_body, arch));
-        mesh.colored_vertex(p_outer, lerp_color(color_body, color_crest, arch));
-
-        crest_points.push(p_outer);
-        lip_points.push(p_inner);
-    }
-
-    for i in 0..SEGMENTS {
-        let base = (i * 3) as u32;
-        let next = ((i + 1) * 3) as u32;
-        // Inner-to-mid band
-        mesh.add_triangle(base, base + 1, next + 1);
-        mesh.add_triangle(base, next + 1, next);
-        // Mid-to-outer band
-        mesh.add_triangle(base + 1, base + 2, next + 2);
-        mesh.add_triangle(base + 1, next + 2, next + 1);
-    }
-
-    painter.add(egui::Shape::mesh(mesh));
-
-    // Soft top specular highlight catching overhead light
-    painter.add(egui::Shape::line(
-        crest_points,
-        Stroke::new(
-            0.9_f32 * s,
-            Color32::from_rgba_unmultiplied(210, 222, 238, 42),
-        ),
-    ));
-    // Crisp dark underside visor lip
-    painter.add(egui::Shape::line(
-        lip_points,
-        Stroke::new(1.4_f32 * s, Color32::from_rgba_unmultiplied(8, 10, 14, 220)),
-    ));
+fn green_glow(phase: f32) -> f32 {
+    1.0 + GREEN_GLOW_AMPLITUDE * phase_for_hz(phase, GREEN_GLOW_HZ).sin()
 }
 
 #[cfg(test)]
@@ -1051,18 +645,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blend_active_palette_preserves_pure_and_off_states() {
-        let (p_off, w_off) = blend_active_palette(0.0, 0.0, 0.0);
-        assert_eq!(w_off, 0.0);
-        assert_eq!(p_off.active_mid, GREEN_PALETTE.active_mid);
+    fn transition_and_lamps_stay_within_specified_timing_and_range() {
+        assert!((PULSE_PERIOD_SECS - 1.8).abs() < 1e-6);
+        let settled = 1.0 - (-TRANSITION_SPEED * 0.25).exp();
+        assert!(settled > 0.94 && settled < 1.0);
 
-        let (p_red, w_red) = blend_active_palette(0.95, 0.0, 0.0);
-        assert!((w_red - 0.95).abs() < 1e-4);
-        assert_eq!(p_red.active_mid, RED_PALETTE.active_mid);
+        let red_low = PULSE_MID - PULSE_AMPLITUDE;
+        let red_high = PULSE_MID + PULSE_AMPLITUDE;
+        assert!((red_low - 0.82).abs() < 1e-6);
+        assert!((red_high - 1.0).abs() < 1e-6);
 
-        let (p_mix, w_mix) = blend_active_palette(0.0, 0.5, 0.5);
-        assert!((w_mix - 1.0).abs() < 1e-4);
-        assert_ne!(p_mix.active_mid, YELLOW_PALETTE.active_mid);
-        assert_ne!(p_mix.active_mid, GREEN_PALETTE.active_mid);
+        // Yellow shimmer peaks at +5% after 1/4 of a 4 Hz cycle.
+        let quarter_yellow = PULSE_SPEED * (0.25 / YELLOW_SHIMMER_HZ);
+        assert!((yellow_shimmer(quarter_yellow) - 1.05).abs() < 1e-4);
+        // Green glow peaks at +3% after 1/4 of a 0.5 Hz cycle.
+        let quarter_green = PULSE_SPEED * (0.25 / GREEN_GLOW_HZ);
+        assert!((green_glow(quarter_green) - 1.03).abs() < 1e-4);
+
+        for step in 0..720 {
+            let phase = step as f32 / 720.0 * std::f32::consts::TAU;
+            assert!((0.95..=1.05).contains(&yellow_shimmer(phase)));
+            assert!((0.97..=1.03).contains(&green_glow(phase)));
+        }
     }
 }
