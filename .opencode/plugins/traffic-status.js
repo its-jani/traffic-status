@@ -96,6 +96,11 @@ async function sendTrafficPayload(endpoint, body) {
   }
 }
 
+function fireTrafficPayload(endpoint, body) {
+  // Strictly fire-and-forget so slash commands never wait on the daemon.
+  void sendTrafficPayload(endpoint, body);
+}
+
 // Strict opt-in: remains inactive until the user explicitly runs `/traffic on`.
 let isSessionActive = false;
 // Unique per OpenCode process, so two agents in separate terminals never
@@ -116,7 +121,7 @@ async function executeTrafficSlash(text, sessionId) {
   isAwaitingInput = false;
   if (action === "off" || action === "shutdown" || action === "clear") {
     isSessionActive = false;
-    await sendTrafficPayload("/session/off", { session_id: sessionId });
+    fireTrafficPayload("/session/off", { session_id: sessionId });
     return true;
   }
   if (action === "on") {
@@ -401,7 +406,7 @@ export const TrafficStatusPlugin = async (_ctx) => {
           if (args.action === "off") {
             isSessionActive = false;
             isAwaitingInput = false;
-            await sendTrafficPayload("/session/off", {
+            fireTrafficPayload("/session/off", {
               session_id: activeSessionId,
             });
             return "Traffic Status dismissed ⚪";
