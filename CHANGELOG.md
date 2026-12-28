@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-12-28
+
+### Added
+- **3D Smoked Fresnel Lens Renderer**: Rebuilt the capsule with an anodized graphite body, recessed bezels, sculpted visor cowls, smoked inactive lenses, lit Fresnel rings with bounce light, 250ms exponential transitions, 1.8s red pulse, 4Hz yellow shimmer (±5%), and 0.5Hz green glow (±3%).
+- **OpenCode V2 Native Integration**: The plugin now registers `/traffic` directly through OpenCode's V2 command API and consumes raw V2 event streams (`data` payloads, `session.status`/`idle`, `permission.*`, `form.*`, tool failures, and working events) while keeping the legacy V1 hook fallback and detached spawn behavior.
+- **Opt-In Hook Debug Logging**: Setting `TRAFFIC_DEBUG=1` writes hook, command, and HTTP details to `%LOCALAPPDATA%\traffic-status\hook.log`.
+
+### Fixed
+- **Immediate IPC Repaint**: `POST /state`, `/session/on`, and `/session/off` now wake the egui event loop immediately via a cloned `egui::Context`, with 16ms repaint scheduling during active pulses and transitions, and split HTTP headers/body handling.
+- **Instant `/traffic on` Interception**: Removed the shadowing OpenCode markdown command so the plugin's synchronous command handler runs before any LLM prompt and returns immediately after detached spawn.
+
 ## [0.4.2] - 2026-12-18
 
 ### Fixed
