@@ -105,15 +105,24 @@ fn test_full_project_install_and_uninstall_lifecycle() {
     fs::write(&claude_sentinel, "# My Custom Claude Command").unwrap();
     fs::write(&opencode_sentinel, "// My Custom OpenCode Plugin").unwrap();
 
+    // Legacy marked OpenCode markdown command must be removed so it cannot shadow the plugin command.
+    let opencode_cmd = project_path
+        .join(".opencode")
+        .join("commands")
+        .join("traffic.md");
+    fs::create_dir_all(opencode_cmd.parent().unwrap()).unwrap();
+    fs::write(&opencode_cmd, format!("{MARKER_MD}\n# Legacy")).unwrap();
+    let opencode_custom_cmd = project_path
+        .join(".opencode")
+        .join("commands")
+        .join("custom.md");
+    fs::write(&opencode_custom_cmd, "# User Custom OpenCode Command").unwrap();
+
     // 1. Install to project
     install_project(project_path, false, false);
 
     let claude_hook = project_path
         .join(".claude")
-        .join("commands")
-        .join("traffic.md");
-    let opencode_cmd = project_path
-        .join(".opencode")
         .join("commands")
         .join("traffic.md");
     let opencode_plugin = project_path
@@ -122,12 +131,18 @@ fn test_full_project_install_and_uninstall_lifecycle() {
         .join("traffic-status.js");
 
     assert!(claude_hook.exists(), "Claude hook should exist");
-    assert!(opencode_cmd.exists(), "OpenCode command should exist");
+    assert!(
+        !opencode_cmd.exists(),
+        "Legacy OpenCode command should be removed"
+    );
+    assert!(
+        opencode_custom_cmd.exists(),
+        "Unrelated user OpenCode command must remain"
+    );
     assert!(opencode_plugin.exists(), "OpenCode plugin should exist");
 
     // Check markers
     assert!(has_our_marker(&fs::read_to_string(&claude_hook).unwrap()));
-    assert!(has_our_marker(&fs::read_to_string(&opencode_cmd).unwrap()));
     assert!(has_our_marker(
         &fs::read_to_string(&opencode_plugin).unwrap()
     ));
@@ -144,7 +159,6 @@ fn test_full_project_install_and_uninstall_lifecycle() {
     uninstall_project(project_path, false, false);
 
     assert!(!claude_hook.exists(), "Claude hook should be removed");
-    assert!(!opencode_cmd.exists(), "OpenCode command should be removed");
     assert!(
         !opencode_plugin.exists(),
         "OpenCode plugin should be removed"
@@ -201,6 +215,7 @@ fn test_opencode_plugin_contract_and_fail_silent_event() {
     assert!(plugin_src.contains("\"--session-id\""));
     assert!(plugin_src.contains("detached: true"));
     assert!(plugin_src.contains("stdio: \"ignore\""));
+    assert!(plugin_src.contains("child.unref()"));
 
     let node_script = r#"
 import { pathToFileURL } from "node:url";
@@ -370,6 +385,219 @@ globalThis.fetch = async () => {
   throw new TypeError("fetch failed: ECONNREFUSED");
 };
 await hooks.event({ event: { type: "session.busy" } });
+
+// V2 plugin API: register /traffic directly and subscribe to raw events.
+requests.length = 0;
+globalThis.fetch = async (url, init) => {
+  requests.push({ url: String(url), body: JSON.parse(init.body) });
+  return { ok: true };
+};
+const registered = [];
+const pendingEvents = [];
+let notifyEvent = null;
+let streamClosed = false;
+const stream = {
+  [Symbol.asyncIterator]() {
+    return this;
+  },
+  async next() {
+    while (pendingEvents.length === 0 && !streamClosed) {
+      await new Promise((resolve) => {
+        notifyEvent = resolve;
+      });
+    }
+    if (pendingEvents.length > 0) {
+      return { value: pendingEvents.shift(), done: false };
+    }
+    return { value: undefined, done: true };
+  },
+};
+const pushEvent = async (event) => {
+  pendingEvents.push(event);
+  if (notifyEvent) {
+    const wake = notifyEvent;
+    notifyEvent = null;
+    wake();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 5));
+};
+const v2ctx = {
+  command: {
+    async transform(fn) {
+      await fn({
+        add(command) {
+          registered.push(command);
+        },
+      });
+    },
+  },
+  event: {
+    subscribe() {
+      return stream;
+    },
+  },
+};
+await mod.default.setup(v2ctx);
+if (registered.length !== 1) {
+  throw new Error(`V2 setup must register one /traffic command, got ${registered.length}`);
+}
+const trafficCommand = registered[0];
+if (trafficCommand.name !== "traffic") {
+  throw new Error("V2 command must be named traffic");
+}
+if (typeof trafficCommand.execute !== "function") {
+  throw new Error("V2 command must be executable");
+}
+
+requests.length = 0;
+start = performance.now();
+await trafficCommand.execute({
+  sessionID: "ses_abcdef123456",
+  prompt: { text: "on" },
+  delivery: "steer",
+});
+if (performance.now() - start >= 200) {
+  throw new Error("V2 /traffic on must spawn without waiting for the LLM or daemon");
+}
+if (requests.some((r) => r.url.endsWith("/session/on"))) {
+  throw new Error("V2 /traffic on must launch the CLI directly instead of POSTing");
+}
+
+start = performance.now();
+await trafficCommand.execute({
+  sessionID: "ses_abcdef123456",
+  prompt: { text: "ghost on" },
+  delivery: "steer",
+});
+await trafficCommand.execute({
+  sessionID: "ses_abcdef123456",
+  prompt: { text: "scale 0.75" },
+  delivery: "steer",
+});
+if (performance.now() - start >= 200) {
+  throw new Error("V2 /traffic ghost/scale must not block on the daemon");
+}
+
+requests.length = 0;
+start = performance.now();
+await trafficCommand.execute({
+  sessionID: "ses_abcdef123456",
+  prompt: { text: "off" },
+  delivery: "steer",
+});
+if (performance.now() - start >= 50) {
+  throw new Error("V2 /traffic off must not block on the daemon");
+}
+const offV2 = requests.find((r) => r.url.endsWith("/session/off"));
+if (!offV2) throw new Error("V2 /traffic off must dismiss this session");
+if (!offV2.body.session_id.startsWith(`opencode-${process.pid}-`)) {
+  throw new Error(`unexpected V2 session id: ${offV2.body.session_id}`);
+}
+if (offV2.body.parent_pid !== process.pid) {
+  throw new Error(`expected V2 parent_pid ${process.pid}, got ${offV2.body.parent_pid}`);
+}
+
+requests.length = 0;
+await trafficCommand.execute({
+  sessionID: "ses_abcdef123456",
+  prompt: { text: "on" },
+  delivery: "steer",
+});
+
+const v2Session = "ses_abcdef123456";
+await pushEvent({
+  type: "session.status",
+  data: { sessionID: v2Session, status: { type: "busy" } },
+});
+if (lastState() !== "yellow") throw new Error(`V2 busy should be yellow, got ${lastState()}`);
+
+await pushEvent({
+  type: "permission.asked",
+  data: { id: "perm_v2", sessionID: v2Session, action: "run" },
+});
+if (lastState() !== "red") throw new Error(`V2 permission.asked should be red, got ${lastState()}`);
+
+await pushEvent({
+  type: "permission.replied",
+  data: { sessionID: v2Session, requestID: "perm_v2", reply: "once" },
+});
+if (lastState() !== "yellow") throw new Error(`V2 permission.replied should be yellow, got ${lastState()}`);
+
+await pushEvent({
+  type: "form.created",
+  data: { id: "form_1", form: { sessionID: "ses_v2form99" } },
+});
+if (lastState() !== "red") throw new Error(`V2 form.created should be red, got ${lastState()}`);
+if (!lastSession().endsWith("-ses_v2fo")) {
+  throw new Error(`V2 form.created should bind nested sessionID, got ${lastSession()}`);
+}
+
+await pushEvent({
+  type: "form.replied",
+  data: { id: "form_1", sessionID: "ses_v2form99", answer: { ok: true } },
+});
+if (lastState() !== "yellow") throw new Error(`V2 form.replied should be yellow, got ${lastState()}`);
+
+await pushEvent({
+  type: "form.created",
+  data: { id: "form_2", form: { sessionID: "ses_v2form99" } },
+});
+await pushEvent({
+  type: "session.idle",
+  data: { sessionID: "ses_v2form99" },
+});
+if (lastState() !== "red") throw new Error(`V2 idle while awaiting form should stay red, got ${lastState()}`);
+
+await pushEvent({
+  type: "form.cancelled",
+  data: { id: "form_2", sessionID: "ses_v2form99" },
+});
+if (lastState() !== "yellow") throw new Error(`V2 form.cancelled should resume yellow, got ${lastState()}`);
+
+await pushEvent({
+  type: "session.step.failed",
+  data: { sessionID: v2Session, error: {} },
+});
+if (lastState() !== "red") throw new Error(`V2 session.step.failed should be red, got ${lastState()}`);
+
+await pushEvent({
+  type: "session.status",
+  data: { sessionID: v2Session, status: { type: "busy" } },
+});
+if (lastState() !== "yellow") throw new Error(`V2 busy after failure should be yellow, got ${lastState()}`);
+
+await pushEvent({
+  type: "session.step.started",
+  data: { sessionID: v2Session },
+});
+if (lastState() !== "yellow") throw new Error(`V2 session.step.started should be yellow, got ${lastState()}`);
+
+await pushEvent({
+  type: "session.reasoning.delta",
+  data: { sessionID: v2Session, delta: "x" },
+});
+if (lastState() !== "yellow") throw new Error(`V2 session.reasoning.delta should be yellow, got ${lastState()}`);
+
+await pushEvent({
+  type: "session.status",
+  data: { sessionID: v2Session, status: { type: "idle" } },
+});
+if (lastState() !== "green") throw new Error(`V2 idle should be green, got ${lastState()}`);
+
+const v2LogText = fs.readFileSync(logPath, "utf8");
+if (!v2LogText.includes("command.execute {")) {
+  throw new Error("hook.log must record V2 command execution");
+}
+if (!v2LogText.includes("form.created")) {
+  throw new Error("hook.log must record V2 form.created event");
+}
+
+streamClosed = true;
+if (notifyEvent) {
+  const wake = notifyEvent;
+  notifyEvent = null;
+  wake();
+}
 "#;
 
     let output = Command::new("node")
@@ -446,16 +674,20 @@ fn test_global_install_and_uninstall_lifecycle() {
     )
     .unwrap();
 
+    // Legacy marked global OpenCode command must be removed on install.
+    let global_opencode_cmd = temp_home
+        .join(".config")
+        .join("opencode")
+        .join("commands")
+        .join("traffic.md");
+    fs::create_dir_all(global_opencode_cmd.parent().unwrap()).unwrap();
+    fs::write(&global_opencode_cmd, format!("{MARKER_MD}\n# Legacy")).unwrap();
+
     // 1. Install globally
     traffic_status::installer::install_global(false, false);
 
     let global_claude = temp_home
         .join(".claude")
-        .join("commands")
-        .join("traffic.md");
-    let global_opencode_cmd = temp_home
-        .join(".config")
-        .join("opencode")
         .join("commands")
         .join("traffic.md");
     let global_opencode_plugin = temp_home
@@ -466,8 +698,8 @@ fn test_global_install_and_uninstall_lifecycle() {
 
     assert!(global_claude.exists(), "Global Claude hook should exist");
     assert!(
-        global_opencode_cmd.exists(),
-        "Global OpenCode command should exist"
+        !global_opencode_cmd.exists(),
+        "Legacy global OpenCode command should be removed"
     );
     assert!(
         global_opencode_plugin.exists(),
@@ -484,10 +716,6 @@ fn test_global_install_and_uninstall_lifecycle() {
     assert!(
         !global_claude.exists(),
         "Global Claude hook should be removed"
-    );
-    assert!(
-        !global_opencode_cmd.exists(),
-        "Global OpenCode command should be removed"
     );
     assert!(
         !global_opencode_plugin.exists(),

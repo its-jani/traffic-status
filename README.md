@@ -68,7 +68,7 @@ Once installed, use `/traffic` in your AI coding assistant:
 1. **Claude Code**: Native slash commands in `.claude/commands/traffic.md`.
 2. **Qoder CLI** (Coder CLI): Native slash commands in `.qoder/commands/traffic.md`.
 3. **OpenAI Codex**: Native slash commands in `.codex/commands/traffic.md`.
-4. **OpenCode**: Native slash command in `.opencode/commands/traffic.md` and lifecycle plugin in `.opencode/plugins/traffic-status.js`.
+4. **OpenCode**: Native slash command and lifecycle hooks in `.opencode/plugins/traffic-status.js`.
 5. **Antigravity CLI** (Gemini CLI / AGY): Native slash command in `.gemini/commands/traffic.md` and skill in `.gemini/skills/traffic-status/SKILL.md`.
 6. **Universal Agent Skills**: Standard `SKILL.md` under `.agents/skills/traffic-status/SKILL.md`.
 
@@ -83,7 +83,7 @@ Once installed, use `/traffic` in your AI coding assistant:
 | Scope | Command | Files Created / Managed |
 | --- | --- | --- |
 | **Global Scope** | `traffic-status install --global` | **Claude**: `~/.claude/commands/traffic.md`<br>**Qoder**: `~/.qoder/commands/traffic.md`<br>**Codex**: `~/.codex/commands/traffic.md`<br>**OpenCode**: `~/.config/opencode/` & `~/.opencode/`<br>**Antigravity**: `~/.gemini/commands/traffic.md` & `~/.gemini/antigravity/skills/`<br>**Agent Skills**: `~/.agents/skills/traffic-status/`<br>**Binary**: `%LOCALAPPDATA%\traffic-status\bin\` |
-| **Project Scope** | `traffic-status install --project [PATH]` | `<project>/.claude/commands/traffic.md`<br>`<project>/.qoder/commands/traffic.md`<br>`<project>/.codex/commands/traffic.md`<br>`<project>/.opencode/commands/traffic.md`<br>`<project>/.gemini/commands/traffic.md`<br>`<project>/.agents/skills/traffic-status/` |
+| **Project Scope** | `traffic-status install --project [PATH]` | `<project>/.claude/commands/traffic.md`<br>`<project>/.qoder/commands/traffic.md`<br>`<project>/.codex/commands/traffic.md`<br>`<project>/.opencode/plugins/traffic-status.js`<br>`<project>/.gemini/commands/traffic.md`<br>`<project>/.agents/skills/traffic-status/` |
 
 ### Uninstallation Guarantee
 - `traffic-status uninstall --global` and `traffic-status uninstall --project` **only** delete files containing the official `traffic-status` marker header (`<!-- generated-by: traffic-status -->` / `// generated-by: traffic-status`).

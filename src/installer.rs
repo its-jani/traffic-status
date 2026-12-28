@@ -259,7 +259,6 @@ pub fn install_project(target: &Path, dry_run: bool, force: bool) {
     }
 
     let claude_cmd_content = include_str!("../.claude/commands/traffic.md");
-    let opencode_cmd_content = include_str!("../.opencode/commands/traffic.md");
     let opencode_plugin_content = include_str!("../.opencode/plugins/traffic-status.js");
     let qoder_cmd_content = include_str!("../.qoder/commands/traffic.md");
     let codex_cmd_content = include_str!("../.codex/commands/traffic.md");
@@ -295,19 +294,9 @@ pub fn install_project(target: &Path, dry_run: bool, force: bool) {
         .join("plugins")
         .join("traffic-status.js");
 
-    match safe_write_file(&opencode_cmd, opencode_cmd_content, dry_run, force) {
-        Ok(true) => {
-            if !dry_run {
-                println!("  ✅ Installed .opencode/commands/traffic.md");
-            }
-        }
-        Ok(false) => {
-            if !dry_run {
-                println!("  ℹ️ .opencode/commands/traffic.md is already up to date");
-            }
-        }
-        Err(e) => eprintln!("  ❌ {e}"),
-    }
+    // Remove legacy markdown command; it shadows the plugin-registered /traffic command.
+    let _ = safe_remove_file(&opencode_cmd, dry_run, false);
+    safe_remove_empty_dir(&target_dir.join(".opencode").join("commands"), dry_run);
 
     match safe_write_file(&opencode_plugin, opencode_plugin_content, dry_run, force) {
         Ok(true) => {
@@ -453,7 +442,6 @@ pub fn install_global(dry_run: bool, force: bool) {
     copy_self_to_stable_location(dry_run);
 
     let claude_cmd_content = include_str!("../.claude/commands/traffic.md");
-    let opencode_cmd_content = include_str!("../.opencode/commands/traffic.md");
     let opencode_plugin_content = include_str!("../.opencode/plugins/traffic-status.js");
 
     // 1. Global Claude Code (~/.claude/commands/traffic.md)
@@ -484,25 +472,9 @@ pub fn install_global(dry_run: bool, force: bool) {
         let cmd_file = base.join("commands").join("traffic.md");
         let plugin_file = base.join("plugins").join("traffic-status.js");
 
-        match safe_write_file(&cmd_file, opencode_cmd_content, dry_run, force) {
-            Ok(true) => {
-                if !dry_run {
-                    println!(
-                        "  ✅ Global OpenCode command installed: {}",
-                        cmd_file.display()
-                    );
-                }
-            }
-            Ok(false) => {
-                if !dry_run {
-                    println!(
-                        "  ℹ️ Global OpenCode command is up to date: {}",
-                        cmd_file.display()
-                    );
-                }
-            }
-            Err(e) => eprintln!("  ❌ {e}"),
-        }
+        // Remove legacy markdown command; it shadows the plugin-registered /traffic command.
+        let _ = safe_remove_file(&cmd_file, dry_run, false);
+        safe_remove_empty_dir(&base.join("commands"), dry_run);
 
         match safe_write_file(&plugin_file, opencode_plugin_content, dry_run, force) {
             Ok(true) => {

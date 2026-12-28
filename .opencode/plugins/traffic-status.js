@@ -109,6 +109,264 @@ function bindSession(sessionID) {
   return activeSessionId;
 }
 
+async function executeTrafficSlash(text, sessionId) {
+  const tokens = String(text || "").trim().split(/\s+/).filter(Boolean);
+  const action = (tokens[0] || "on").toLowerCase();
+  const arg = tokens[1];
+  isAwaitingInput = false;
+  if (action === "off" || action === "shutdown" || action === "clear") {
+    isSessionActive = false;
+    await sendTrafficPayload("/session/off", { session_id: sessionId });
+    return true;
+  }
+  if (action === "on") {
+    isSessionActive = true;
+    spawnTrafficDetached([
+      "on",
+      "OpenCode",
+      "--parent-pid",
+      String(process.pid),
+      "--session-id",
+      sessionId,
+    ]);
+    return true;
+  }
+  if (action === "ghost") {
+    spawnTrafficDetached(["ghost", (arg || "toggle").toLowerCase()]);
+    return true;
+  }
+  if (action === "scale") {
+    if (arg) spawnTrafficDetached(["scale", arg]);
+    return true;
+  }
+  if (action === "green" || action === "yellow" || action === "red") {
+    if (isSessionActive) {
+      await sendTrafficPayload("/state", {
+        session_id: sessionId,
+        state: action,
+        message: tokens.slice(1).join(" "),
+      });
+    }
+    return true;
+  }
+  return false;
+}
+
+async function processEvent(event) {
+  try {
+    if (!event || !event.type) return;
+
+    const props = event.data || event.properties || {};
+    const eventSessionId =
+      props.sessionID ||
+      props.form?.sessionID ||
+      props.part?.sessionID ||
+      props.info?.sessionID ||
+      null;
+    if (eventSessionId) {
+      bindSession(eventSessionId);
+    }
+    hookLog("event", {
+      type: event.type,
+      sessionID: eventSessionId,
+      active: isSessionActive,
+      awaiting: isAwaitingInput,
+    });
+    if (!isSessionActive) return;
+
+    const evType = event.type;
+    const isFailureEvent =
+      evType === "session.error" ||
+      evType === "session.step.failed" ||
+      evType === "session.tool.failed" ||
+      evType === "session.execution.failed";
+
+    // Red: permission prompts, questions/forms and session errors.
+    if (
+      evType === "permission.asked" ||
+      evType === "permission.updated" ||
+      evType === "question.asked" ||
+      evType === "form.created" ||
+      isFailureEvent
+    ) {
+      isAwaitingInput = !isFailureEvent;
+      const message = isFailureEvent
+        ? "Session encountered an error 🔴"
+        : evType === "form.created" || evType.startsWith("question")
+          ? "Waiting for user answer / input 🔴"
+          : "Waiting for user permission / input 🔴";
+      await sendTrafficPayload("/state", {
+        session_id: activeSessionId,
+        state: "red",
+        message,
+      });
+      return;
+    }
+
+    // Prompt resolved: work continues in yellow.
+    if (
+      evType === "permission.replied" ||
+      evType === "question.replied" ||
+      evType === "question.rejected" ||
+      evType === "form.replied" ||
+      evType === "form.cancelled"
+    ) {
+      isAwaitingInput = false;
+      await sendTrafficPayload("/state", {
+        session_id: activeSessionId,
+        state: "yellow",
+        message:
+          evType === "permission.replied"
+            ? "Permission received, resuming... 🟡"
+            : "Response received, processing... 🟡",
+      });
+      return;
+    }
+
+    // Busy/retry -> yellow; idle -> green unless still awaiting input.
+    if (evType === "session.status") {
+      const statusType = props.status?.type;
+      if (statusType === "busy" || statusType === "retry") {
+        isAwaitingInput = false;
+        await sendTrafficPayload("/state", {
+          session_id: activeSessionId,
+          state: "yellow",
+          message:
+            statusType === "retry"
+              ? "Retrying request... 🟡"
+              : "Working / Thinking... 🟡",
+        });
+      } else if (statusType === "idle") {
+        await sendTrafficPayload("/state", {
+          session_id: activeSessionId,
+          state: isAwaitingInput ? "red" : "green",
+          message: isAwaitingInput
+            ? "Waiting for user answer / input 🔴"
+            : "Ready 🟢",
+        });
+      }
+      return;
+    }
+
+    if (evType === "session.retry.scheduled") {
+      isAwaitingInput = false;
+      await sendTrafficPayload("/state", {
+        session_id: activeSessionId,
+        state: "yellow",
+        message: "Retrying request... 🟡",
+      });
+      return;
+    }
+
+    if (evType === "session.idle") {
+      await sendTrafficPayload("/state", {
+        session_id: activeSessionId,
+        state: isAwaitingInput ? "red" : "green",
+        message: isAwaitingInput
+          ? "Waiting for user answer / input 🔴"
+          : "Ready 🟢",
+      });
+      return;
+    }
+
+    // Streaming/working events (v2 plus legacy session.busy).
+    if (
+      evType === "session.busy" ||
+      evType === "experimental.job.updated" ||
+      evType === "message.part.updated" ||
+      evType === "message.part.delta" ||
+      evType === "message.updated" ||
+      evType.startsWith("session.step.") ||
+      evType.startsWith("session.reasoning.") ||
+      evType.startsWith("session.tool.") ||
+      evType.startsWith("session.execution.") ||
+      evType.startsWith("shell.") ||
+      evType.startsWith("session.compaction.")
+    ) {
+      if (!isAwaitingInput) {
+        await sendTrafficPayload("/state", {
+          session_id: activeSessionId,
+          state: "yellow",
+          message: "Working / Thinking... 🟡",
+        });
+      }
+      return;
+    }
+
+    // Fallback for future prompt lifecycle event names.
+    const isQuestionOrPromptEvent =
+      evType.includes("question") ||
+      evType.includes("form") ||
+      evType.includes("prompt") ||
+      evType.includes("ask") ||
+      evType.startsWith("permission");
+
+    const isResolvedOrRepliedEvent =
+      evType.includes("replied") ||
+      evType.includes("reply") ||
+      evType.includes("answer") ||
+      evType.includes("cancel") ||
+      evType.includes("grant") ||
+      evType.includes("allow") ||
+      evType.includes("dismiss") ||
+      evType.includes("resolve") ||
+      evType.includes("reject");
+
+    if (isQuestionOrPromptEvent) {
+      if (isResolvedOrRepliedEvent) {
+        isAwaitingInput = false;
+        await sendTrafficPayload("/state", {
+          session_id: activeSessionId,
+          state: "yellow",
+          message: "Response received, resuming... 🟡",
+        });
+        return;
+      }
+
+      isAwaitingInput = true;
+      await sendTrafficPayload("/state", {
+        session_id: activeSessionId,
+        state: "red",
+        message: "Waiting for user answer / input 🔴",
+      });
+    }
+  } catch {
+    // Never allow unhandled errors to bubble into OpenCode's server runtime.
+  }
+}
+
+async function executeV2Command(args) {
+  const sessionId = bindSession(args?.sessionID);
+  const text = String(args?.prompt?.text ?? "");
+  isAwaitingInput = false;
+  hookLog("command.execute", {
+    command: "traffic",
+    arguments: text,
+    sessionID: args?.sessionID,
+  });
+  const handled = await executeTrafficSlash(text, sessionId);
+  if (!handled && isSessionActive) {
+    await sendTrafficPayload("/state", {
+      session_id: sessionId,
+      state: "yellow",
+      message: "Executing traffic... 🟡",
+    });
+  }
+}
+
+function subscribeV2Events(ctx) {
+  const stream = ctx.event.subscribe();
+  (async () => {
+    try {
+      for await (const event of stream) {
+        await processEvent(event);
+      }
+    } catch (err) {
+      hookLog("event-stream-error", { error: String(err) });
+    }
+  })();
+}
+
 export const TrafficStatusPlugin = async (_ctx) => {
   return {
     tool: {
@@ -177,160 +435,7 @@ export const TrafficStatusPlugin = async (_ctx) => {
     },
 
     event: async (input) => {
-      try {
-        const event = input?.event;
-        if (!event || !event.type) return;
-
-        const props = event.properties || {};
-        const eventSessionId =
-          props.sessionID ||
-          props.part?.sessionID ||
-          props.info?.sessionID ||
-          null;
-        if (eventSessionId) {
-          bindSession(eventSessionId);
-        }
-        hookLog("event", {
-          type: event.type,
-          sessionID: eventSessionId,
-          active: isSessionActive,
-          awaiting: isAwaitingInput,
-        });
-        if (!isSessionActive) return;
-
-        const evType = event.type;
-
-        // Red: permission prompts, questions and session errors.
-        if (
-          evType === "permission.asked" ||
-          evType === "permission.updated" ||
-          evType === "question.asked" ||
-          evType === "session.error"
-        ) {
-          isAwaitingInput = evType !== "session.error";
-          const message =
-            evType === "session.error"
-              ? "Session encountered an error 🔴"
-              : evType.startsWith("question")
-                ? "Waiting for user answer / input 🔴"
-                : "Waiting for user permission / input 🔴";
-          await sendTrafficPayload("/state", {
-            session_id: activeSessionId,
-            state: "red",
-            message,
-          });
-          return;
-        }
-
-        // Prompt resolved: work continues in yellow.
-        if (
-          evType === "permission.replied" ||
-          evType === "question.replied" ||
-          evType === "question.rejected"
-        ) {
-          isAwaitingInput = false;
-          await sendTrafficPayload("/state", {
-            session_id: activeSessionId,
-            state: "yellow",
-            message:
-              evType === "permission.replied"
-                ? "Permission received, resuming... 🟡"
-                : "Response received, processing... 🟡",
-          });
-          return;
-        }
-
-        // Busy/retry -> yellow; idle -> green unless still awaiting input.
-        if (evType === "session.status") {
-          const statusType = props.status?.type;
-          if (statusType === "busy" || statusType === "retry") {
-            isAwaitingInput = false;
-            await sendTrafficPayload("/state", {
-              session_id: activeSessionId,
-              state: "yellow",
-              message:
-                statusType === "retry"
-                  ? "Retrying request... 🟡"
-                  : "Working / Thinking... 🟡",
-            });
-          } else if (statusType === "idle") {
-            await sendTrafficPayload("/state", {
-              session_id: activeSessionId,
-              state: isAwaitingInput ? "red" : "green",
-              message: isAwaitingInput
-                ? "Waiting for user answer / input 🔴"
-                : "Ready 🟢",
-            });
-          }
-          return;
-        }
-
-        if (evType === "session.idle") {
-          await sendTrafficPayload("/state", {
-            session_id: activeSessionId,
-            state: isAwaitingInput ? "red" : "green",
-            message: isAwaitingInput
-              ? "Waiting for user answer / input 🔴"
-              : "Ready 🟢",
-          });
-          return;
-        }
-
-        // Streaming/working events (v2 plus legacy session.busy).
-        if (
-          evType === "session.busy" ||
-          evType === "message.part.updated" ||
-          evType === "message.part.delta" ||
-          evType === "message.updated"
-        ) {
-          if (!isAwaitingInput) {
-            await sendTrafficPayload("/state", {
-              session_id: activeSessionId,
-              state: "yellow",
-              message: "Working / Thinking... 🟡",
-            });
-          }
-          return;
-        }
-
-        // Fallback for future prompt lifecycle event names.
-        const isQuestionOrPromptEvent =
-          evType.includes("question") ||
-          evType.includes("prompt") ||
-          evType.includes("ask") ||
-          evType.startsWith("permission");
-
-        const isResolvedOrRepliedEvent =
-          evType.includes("replied") ||
-          evType.includes("reply") ||
-          evType.includes("answer") ||
-          evType.includes("grant") ||
-          evType.includes("allow") ||
-          evType.includes("dismiss") ||
-          evType.includes("resolve") ||
-          evType.includes("reject");
-
-        if (isQuestionOrPromptEvent) {
-          if (isResolvedOrRepliedEvent) {
-            isAwaitingInput = false;
-            await sendTrafficPayload("/state", {
-              session_id: activeSessionId,
-              state: "yellow",
-              message: "Response received, resuming... 🟡",
-            });
-            return;
-          }
-
-          isAwaitingInput = true;
-          await sendTrafficPayload("/state", {
-            session_id: activeSessionId,
-            state: "red",
-            message: "Waiting for user answer / input 🔴",
-          });
-        }
-      } catch {
-        // Never allow unhandled errors to bubble into OpenCode's server runtime.
-      }
+      await processEvent(input?.event);
     },
 
     "chat.message": async (input) => {
@@ -357,34 +462,8 @@ export const TrafficStatusPlugin = async (_ctx) => {
       });
       const cmd = (input.command || "").trim().toLowerCase();
       if (cmd === "traffic") {
-        const tokens = (input.arguments || "").trim().split(/\s+/).filter(Boolean);
-        const action = (tokens[0] || "on").toLowerCase();
-        const arg = tokens[1];
-        if (action === "off" || action === "shutdown" || action === "clear") {
-          isSessionActive = false;
-          await sendTrafficPayload("/session/off", { session_id: sessionId });
-          return;
-        }
-        if (action === "on") {
-          isSessionActive = true;
-          spawnTrafficDetached([
-            "on",
-            "OpenCode",
-            "--parent-pid",
-            String(process.pid),
-            "--session-id",
-            sessionId,
-          ]);
-          return;
-        }
-        if (action === "ghost") {
-          spawnTrafficDetached(["ghost", (arg || "toggle").toLowerCase()]);
-          return;
-        }
-        if (action === "scale") {
-          if (arg) spawnTrafficDetached(["scale", arg]);
-          return;
-        }
+        const handled = await executeTrafficSlash(input.arguments || "", sessionId);
+        if (handled) return;
       }
       if (isSessionActive) {
         await sendTrafficPayload("/state", {
@@ -518,6 +597,24 @@ export const TrafficStatusPlugin = async (_ctx) => {
 export default {
   id: "traffic-status",
   async setup(ctx) {
+    if (
+      ctx &&
+      typeof ctx.command?.transform === "function" &&
+      typeof ctx.event?.subscribe === "function"
+    ) {
+      await ctx.command.transform((editor) => {
+        editor.add({
+          name: "traffic",
+          description:
+            "Control floating desktop traffic status indicator (on, off, ghost, scale)",
+          execute: async (args) => {
+            await executeV2Command(args);
+          },
+        });
+      });
+      subscribeV2Events(ctx);
+      return;
+    }
     return TrafficStatusPlugin(ctx);
   },
 };
