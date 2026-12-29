@@ -137,7 +137,7 @@ GET /ping
 ```
 Response:
 ```json
-{"status":"ok","app":"traffic-status","version":"0.4.3"}
+{"status":"ok","app":"traffic-status","version":"0.4.4"}
 ```
 
 ### 2. Update Status Light

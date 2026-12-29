@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.4] - 2026-12-29
+
+### Fixed
+- **Instant Non-Blocking `/traffic off`**: `off` now dispatches its local HTTP request without awaiting the daemon and returns immediately even when the daemon is offline or slow.
+- **Reliable Windows CI Contract Test**: The plugin contract test now uses a never-settling fetch mock with a warmed debug-log path so cold Windows CI runners cannot fail the non-blocking assertion.
+
+### Changed
+- **One-Step Universal Global Setup**: `traffic-status install --global --force` installs minimal, detached launch/off commands and skills for Claude Code, Qoder, Codex, OpenCode, Gemini CLI (`~/.gemini/skills/traffic-status/SKILL.md`), and universal agents, and migrates the legacy Antigravity skill path.
+
 ## [0.4.3] - 2026-12-28
 
 ### Added
