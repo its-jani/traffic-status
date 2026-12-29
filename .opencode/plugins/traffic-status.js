@@ -97,8 +97,35 @@ async function sendTrafficPayload(endpoint, body) {
 }
 
 function fireTrafficPayload(endpoint, body) {
-  // Strictly fire-and-forget so slash commands never wait on the daemon.
-  void sendTrafficPayload(endpoint, body);
+  // Strictly fire-and-forget: dispatch now, never block the slash command.
+  const payload = {
+    source: "opencode",
+    parent_pid: process.pid,
+    ...body,
+  };
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), STATE_TIMEOUT_MS);
+  timeout.unref?.();
+  try {
+    Promise.resolve(
+      fetch(`${BASE_URL}${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      }),
+    )
+      .then((res) => {
+        hookLog("http", { endpoint, payload, ok: res.ok, status: res.status });
+      })
+      .catch((err) => {
+        hookLog("http-failed", { endpoint, payload, error: String(err) });
+      })
+      .finally(() => clearTimeout(timeout));
+  } catch (err) {
+    clearTimeout(timeout);
+    hookLog("http-failed", { endpoint, payload, error: String(err) });
+  }
 }
 
 // Strict opt-in: remains inactive until the user explicitly runs `/traffic on`.

@@ -246,19 +246,52 @@ if (typeof hooks["command.execute.before"] !== "function") {
   throw new Error("OpenCode setup must return a command hook");
 }
 
+const withTimeout = async (promise, ms, message) => {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const requests = [];
-globalThis.fetch = async (url, init) => {
+const immediateFetch = async (url, init) => {
   requests.push({ url: String(url), body: JSON.parse(init.body) });
   return { ok: true };
 };
+globalThis.fetch = immediateFetch;
 
-let start = performance.now();
+// Warm the debug log path so cold Windows CI disk latency is not timed.
 await hooks["command.execute.before"]({
-  command: "traffic",
+  command: "warmup",
   sessionID: "ses_abcdef123456",
-  arguments: "off",
+  arguments: "",
 });
-if (performance.now() - start >= 50) {
+requests.length = 0;
+
+// The fetch mock intentionally never settles: /traffic off must not await it.
+globalThis.fetch = async (url, init) => {
+  requests.push({ url: String(url), body: JSON.parse(init.body) });
+  return new Promise(() => {});
+};
+let start = performance.now();
+await withTimeout(
+  hooks["command.execute.before"]({
+    command: "traffic",
+    sessionID: "ses_abcdef123456",
+    arguments: "off",
+  }),
+  1000,
+  "/traffic off must not block on the daemon",
+);
+if (performance.now() - start >= 500) {
   throw new Error("/traffic off must not block on the daemon");
 }
 const off = requests.find((r) => r.url.endsWith("/session/off"));
@@ -270,6 +303,7 @@ if (off.body.parent_pid !== process.pid) {
   throw new Error(`expected parent_pid ${process.pid}, got ${off.body.parent_pid}`);
 }
 
+globalThis.fetch = immediateFetch;
 requests.length = 0;
 start = performance.now();
 await hooks["command.execute.before"]({
@@ -479,13 +513,21 @@ if (performance.now() - start >= 200) {
 }
 
 requests.length = 0;
+globalThis.fetch = async (url, init) => {
+  requests.push({ url: String(url), body: JSON.parse(init.body) });
+  return new Promise(() => {});
+};
 start = performance.now();
-await trafficCommand.execute({
-  sessionID: "ses_abcdef123456",
-  prompt: { text: "off" },
-  delivery: "steer",
-});
-if (performance.now() - start >= 50) {
+await withTimeout(
+  trafficCommand.execute({
+    sessionID: "ses_abcdef123456",
+    prompt: { text: "off" },
+    delivery: "steer",
+  }),
+  1000,
+  "V2 /traffic off must not block on the daemon",
+);
+if (performance.now() - start >= 500) {
   throw new Error("V2 /traffic off must not block on the daemon");
 }
 const offV2 = requests.find((r) => r.url.endsWith("/session/off"));
@@ -497,6 +539,7 @@ if (offV2.body.parent_pid !== process.pid) {
   throw new Error(`expected V2 parent_pid ${process.pid}, got ${offV2.body.parent_pid}`);
 }
 
+globalThis.fetch = immediateFetch;
 requests.length = 0;
 await trafficCommand.execute({
   sessionID: "ses_abcdef123456",
