@@ -82,7 +82,7 @@ Once installed, use `/traffic` in your AI coding assistant:
 
 | Scope | Command | Files Created / Managed |
 | --- | --- | --- |
-| **Global Scope** | `traffic-status install --global` | **Claude**: `~/.claude/commands/traffic.md`<br>**Qoder**: `~/.qoder/commands/traffic.md`<br>**Codex**: `~/.codex/commands/traffic.md`<br>**OpenCode**: `~/.config/opencode/` & `~/.opencode/`<br>**Antigravity**: `~/.gemini/commands/traffic.md` & `~/.gemini/antigravity/skills/`<br>**Agent Skills**: `~/.agents/skills/traffic-status/`<br>**Binary**: `%LOCALAPPDATA%\traffic-status\bin\` |
+| **Global Scope** | `traffic-status install --global` | **Claude**: `~/.claude/commands/traffic.md`<br>**Qoder**: `~/.qoder/commands/traffic.md`<br>**Codex**: `~/.codex/commands/traffic.md`<br>**OpenCode**: `~/.config/opencode/` & `~/.opencode/`<br>**Gemini CLI**: `~/.gemini/commands/traffic.md` & `~/.gemini/skills/traffic-status/`<br>**Agent Skills**: `~/.agents/skills/traffic-status/`<br>**Binary**: `%LOCALAPPDATA%\traffic-status\bin\` |
 | **Project Scope** | `traffic-status install --project [PATH]` | `<project>/.claude/commands/traffic.md`<br>`<project>/.qoder/commands/traffic.md`<br>`<project>/.codex/commands/traffic.md`<br>`<project>/.opencode/plugins/traffic-status.js`<br>`<project>/.gemini/commands/traffic.md`<br>`<project>/.agents/skills/traffic-status/` |
 
 ### Uninstallation Guarantee

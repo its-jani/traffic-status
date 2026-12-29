@@ -18,6 +18,7 @@ pub fn has_our_marker(content: &str) -> bool {
         || content.contains("Traffic Light Command (/traffic)")
         || content.contains("TrafficLightPlugin")
         || content.contains("TrafficStatusPlugin")
+        || content.contains("Traffic Status Skill")
         || content.contains("generated-by: traffic-light")
 }
 
@@ -541,21 +542,21 @@ pub fn install_global(dry_run: bool, force: bool) {
         Err(e) => eprintln!("  ❌ {e}"),
     }
 
-    // 5. Global Antigravity / Gemini CLI (~/.gemini/commands/traffic.md & skill)
+    // 5. Global Gemini CLI / Antigravity (~/.gemini/commands/traffic.md & skill)
     let global_gemini = home.join(".gemini").join("commands").join("traffic.md");
     let gemini_cmd_content = include_str!("../.gemini/commands/traffic.md");
     match safe_write_file(&global_gemini, gemini_cmd_content, dry_run, force) {
         Ok(true) => {
             if !dry_run {
                 println!(
-                    "  ✅ Global Antigravity command installed: {}",
+                    "  ✅ Global Gemini CLI command installed: {}",
                     global_gemini.display()
                 );
             }
         }
         Ok(false) => {
             if !dry_run {
-                println!("  ℹ️ Global Antigravity command is already up to date");
+                println!("  ℹ️ Global Gemini CLI command is already up to date");
             }
         }
         Err(e) => eprintln!("  ❌ {e}"),
@@ -563,7 +564,6 @@ pub fn install_global(dry_run: bool, force: bool) {
 
     let global_gemini_skill = home
         .join(".gemini")
-        .join("antigravity")
         .join("skills")
         .join("traffic-status")
         .join("SKILL.md");
@@ -572,18 +572,40 @@ pub fn install_global(dry_run: bool, force: bool) {
         Ok(true) => {
             if !dry_run {
                 println!(
-                    "  ✅ Global Antigravity skill installed: {}",
+                    "  ✅ Global Gemini CLI skill installed: {}",
                     global_gemini_skill.display()
                 );
             }
         }
         Ok(false) => {
             if !dry_run {
-                println!("  ℹ️ Global Antigravity skill is up to date");
+                println!("  ℹ️ Global Gemini CLI skill is up to date");
             }
         }
         Err(e) => eprintln!("  ❌ {e}"),
     }
+
+    // Remove legacy Antigravity-specific skill path when present.
+    let legacy_gemini_skill = home
+        .join(".gemini")
+        .join("antigravity")
+        .join("skills")
+        .join("traffic-status")
+        .join("SKILL.md");
+    let _ = safe_remove_file(&legacy_gemini_skill, dry_run, false);
+    safe_remove_empty_dir(
+        &home
+            .join(".gemini")
+            .join("antigravity")
+            .join("skills")
+            .join("traffic-status"),
+        dry_run,
+    );
+    safe_remove_empty_dir(
+        &home.join(".gemini").join("antigravity").join("skills"),
+        dry_run,
+    );
+    safe_remove_empty_dir(&home.join(".gemini").join("antigravity"), dry_run);
 
     // 6. Global Universal Agent Skill (~/.agents/skills/traffic-status/SKILL.md)
     let global_agent_skill = home
@@ -857,33 +879,37 @@ pub fn uninstall_global(dry_run: bool, force: bool) {
         safe_remove_empty_dir(&home.join(".codex"), dry_run);
     }
 
-    // 5. Remove Antigravity / Gemini global command & skill
+    // 5. Remove Gemini CLI / Antigravity global command & skill
     let global_gemini = home.join(".gemini").join("commands").join("traffic.md");
     if global_gemini.exists() {
         let _ = safe_remove_file(&global_gemini, dry_run, force);
         safe_remove_empty_dir(&home.join(".gemini").join("commands"), dry_run);
     }
-    let global_gemini_skill = home
-        .join(".gemini")
-        .join("antigravity")
-        .join("skills")
-        .join("traffic-status")
-        .join("SKILL.md");
-    if global_gemini_skill.exists() {
-        let _ = safe_remove_file(&global_gemini_skill, dry_run, force);
-        safe_remove_empty_dir(
-            &home
-                .join(".gemini")
-                .join("antigravity")
-                .join("skills")
-                .join("traffic-status"),
-            dry_run,
-        );
-        safe_remove_empty_dir(
-            &home.join(".gemini").join("antigravity").join("skills"),
-            dry_run,
-        );
+    for global_gemini_skill in [
+        home.join(".gemini")
+            .join("skills")
+            .join("traffic-status")
+            .join("SKILL.md"),
+        home.join(".gemini")
+            .join("antigravity")
+            .join("skills")
+            .join("traffic-status")
+            .join("SKILL.md"),
+    ] {
+        if global_gemini_skill.exists() {
+            let _ = safe_remove_file(&global_gemini_skill, dry_run, force);
+            if let Some(dir) = global_gemini_skill.parent() {
+                safe_remove_empty_dir(dir, dry_run);
+            }
+        }
     }
+    safe_remove_empty_dir(&home.join(".gemini").join("skills"), dry_run);
+    safe_remove_empty_dir(
+        &home.join(".gemini").join("antigravity").join("skills"),
+        dry_run,
+    );
+    safe_remove_empty_dir(&home.join(".gemini").join("antigravity"), dry_run);
+    safe_remove_empty_dir(&home.join(".gemini"), dry_run);
 
     // 6. Remove Universal Agent global skill
     let global_agent_skill = home

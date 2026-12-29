@@ -726,6 +726,16 @@ fn test_global_install_and_uninstall_lifecycle() {
     fs::create_dir_all(global_opencode_cmd.parent().unwrap()).unwrap();
     fs::write(&global_opencode_cmd, format!("{MARKER_MD}\n# Legacy")).unwrap();
 
+    // Legacy marked Antigravity skill path must migrate to ~/.gemini/skills.
+    let legacy_gemini_skill = temp_home
+        .join(".gemini")
+        .join("antigravity")
+        .join("skills")
+        .join("traffic-status")
+        .join("SKILL.md");
+    fs::create_dir_all(legacy_gemini_skill.parent().unwrap()).unwrap();
+    fs::write(&legacy_gemini_skill, format!("{MARKER_MD}\n# Legacy skill")).unwrap();
+
     // 1. Install globally
     traffic_status::installer::install_global(false, false);
 
@@ -733,13 +743,54 @@ fn test_global_install_and_uninstall_lifecycle() {
         .join(".claude")
         .join("commands")
         .join("traffic.md");
+    let global_qoder = temp_home.join(".qoder").join("commands").join("traffic.md");
+    let global_codex = temp_home.join(".codex").join("commands").join("traffic.md");
+    let global_gemini = temp_home
+        .join(".gemini")
+        .join("commands")
+        .join("traffic.md");
+    let global_gemini_skill = temp_home
+        .join(".gemini")
+        .join("skills")
+        .join("traffic-status")
+        .join("SKILL.md");
+    let global_agent_skill = temp_home
+        .join(".agents")
+        .join("skills")
+        .join("traffic-status")
+        .join("SKILL.md");
     let global_opencode_plugin = temp_home
         .join(".config")
         .join("opencode")
         .join("plugins")
         .join("traffic-status.js");
+    let alt_opencode_plugin = temp_home
+        .join(".opencode")
+        .join("plugins")
+        .join("traffic-status.js");
 
-    assert!(global_claude.exists(), "Global Claude hook should exist");
+    for command_file in [&global_claude, &global_qoder, &global_codex, &global_gemini] {
+        assert!(
+            command_file.exists(),
+            "Global command should exist: {}",
+            command_file.display()
+        );
+        let content = fs::read_to_string(command_file).unwrap();
+        assert!(has_our_marker(&content));
+        assert!(
+            content.contains("Start-Process")
+                && content.contains("'on'")
+                && content.contains("'off'"),
+            "Global command must launch and dismiss detached: {}",
+            command_file.display()
+        );
+        assert!(
+            content.len() < 1000,
+            "Global command template should stay minimal: {}",
+            command_file.display()
+        );
+    }
+
     assert!(
         !global_opencode_cmd.exists(),
         "Legacy global OpenCode command should be removed"
@@ -747,6 +798,28 @@ fn test_global_install_and_uninstall_lifecycle() {
     assert!(
         global_opencode_plugin.exists(),
         "Global OpenCode plugin should exist"
+    );
+    assert!(
+        alt_opencode_plugin.exists(),
+        "Global .opencode plugin should exist"
+    );
+    assert!(
+        global_gemini_skill.exists(),
+        "Global Gemini skill should exist"
+    );
+    assert!(
+        global_agent_skill.exists(),
+        "Global agent skill should exist"
+    );
+    assert!(fs::read_to_string(&global_gemini_skill)
+        .unwrap()
+        .contains("generated-by: traffic-status"));
+    assert!(fs::read_to_string(&global_agent_skill)
+        .unwrap()
+        .contains("generated-by: traffic-status"));
+    assert!(
+        !legacy_gemini_skill.exists(),
+        "Legacy global Antigravity skill path should be removed"
     );
 
     // Sentinel files untouched
@@ -756,14 +829,22 @@ fn test_global_install_and_uninstall_lifecycle() {
     // 2. Uninstall globally
     traffic_status::installer::uninstall_global(false, false);
 
-    assert!(
-        !global_claude.exists(),
-        "Global Claude hook should be removed"
-    );
-    assert!(
-        !global_opencode_plugin.exists(),
-        "Global OpenCode plugin should be removed"
-    );
+    for removed in [
+        &global_claude,
+        &global_qoder,
+        &global_codex,
+        &global_gemini,
+        &global_gemini_skill,
+        &global_agent_skill,
+        &global_opencode_plugin,
+        &alt_opencode_plugin,
+    ] {
+        assert!(
+            !removed.exists(),
+            "Global install file should be removed: {}",
+            removed.display()
+        );
+    }
 
     // Sentinel files MUST remain intact
     assert!(
